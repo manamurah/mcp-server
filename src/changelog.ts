@@ -14,6 +14,48 @@ export const CHANGELOG_MARKDOWN = `# Changelog
 All notable changes to \`manamurah-mcp-server\` are documented here.
 The project follows [semver](https://semver.org).
 
+## [2.15.0] — 2026-12-15
+
+### Added
+
+- **Tool titles and annotations.** Every tool now has a human \`title\` and
+  \`annotations: { readOnlyHint: true, destructiveHint: false,
+  idempotentHint: true, openWorldHint: true }\`.
+- **Rate limits on \`tools/call\`** (Workers Rate Limiting): 30 calls per 10 s
+  per caller, plus a global cap of 600 per minute per location. A limited
+  call returns an \`isError\` result with a retry time.
+- **Mcp-Session-Id** is issued on \`initialize\` (never required or
+  validated) so callers behind a shared egress address get separate limits.
+- **Optional MCP lane on manamurah.com.** When the \`MCP_UPSTREAM_KEY\` secret is
+  set, upstream calls carry \`x-mcp-upstream-key\` and an opaque
+  \`x-mcp-caller\` hash (never the raw IP) so manamurah.com can give MCP its
+  own allowance. Unset = no change.
+
+### Changed
+
+- **Errors the model can read.** Upstream 5xx, 429 (with its Retry-After),
+  timeouts (10 s), bodies over 256 KB and unreadable responses now return a
+  tool result with \`isError: true\` and a short message, instead of JSON-RPC
+  \`-32603\` with the raw upstream body. Upstream \`invalid_args\` and other
+  4xx responses also return \`isError: true\` with the upstream message.
+  \`no_data\` is still a normal result.
+- **Arguments are validated** against each tool's \`inputSchema\`, and only
+  declared arguments are sent upstream (an undeclared one such as \`dbg\` is
+  rejected). A numeric string is accepted for a number field. The
+  find_cheapest "item_code or category" check is now an \`isError\` result
+  rather than \`-32602\`.
+- **Origin check:** a request with an unlisted \`Origin\` gets 403; no
+  \`Origin\` passes. **MCP-Protocol-Version:** an unsupported value gets 400.
+  CORS now allows \`MCP-Protocol-Version\` and exposes \`Mcp-Session-Id\`.
+- **\`completion/complete\` limiter** is keyed on the caller hash instead of
+  the client-chosen session id.
+- **\`manamurah://meta/latest-week\`** is now titled "Catalogue build week".
+  Its payload is \`{ catalogue_weekdate, premises_reporting, items_with_data,
+  note }\`: it is the bundled catalogue's week, not the latest price week.
+- **Descriptions** say prices are in RM, Malaysia only, and that
+  PriceCatcher figures are weekly averages published about one week after
+  the week ends ("this week" wording removed).
+
 ## [2.14.0] — 2026-10-05
 
 ### Added

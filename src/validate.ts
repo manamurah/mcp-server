@@ -1,0 +1,127 @@
+/**
+ * Tool-argument validation against each tool's own inputSchema (2.15.0).
+ *
+ * Only the JSON Schema subset the TOOLS catalogue uses is supported: type
+ * (string / integer / number / array / boolean), enum, minimum/maximum,
+ * minLength/maxLength, items, minItems/maxItems, required and
+ * additionalProperties:false. The returned `args` holds ONLY declared
+ * properties, so an undeclared parameter (e.g. upstream's `dbg`) can never
+ * reach manamurah.com.
+ *
+ * Lenient on two things models commonly do: null/undefined for an optional
+ * field means "absent", and a numeric string ("5") is accepted for a
+ * number/integer field and coerced.
+ */
+
+export interface SchemaProp {
+	type?: string;
+	enum?: readonly (string | number)[];
+	minimum?: number;
+	maximum?: number;
+	minLength?: number;
+	maxLength?: number;
+	items?: SchemaProp;
+	minItems?: number;
+	maxItems?: number;
+}
+
+export interface ObjectSchema {
+	properties: Record<string, SchemaProp>;
+	required?: string[];
+}
+
+export type ValidateResult =
+	| { ok: true; args: Record<string, unknown> }
+	| { ok: false; message: string };
+
+type ValueResult = { ok: true; value: unknown } | { ok: false; message: string };
+
+/** Clip caller-supplied text before echoing it back in an error message. */
+function clip(s: string, n = 40): string {
+	return s.length > n ? `${s.slice(0, n)}…` : s;
+}
+
+const NUMERIC = /^\s*-?\d+(\.\d+)?\s*$/;
+
+function checkValue(name: string, v: unknown, p: SchemaProp): ValueResult {
+	const fail = (why: string): ValueResult => ({ ok: false, message: `'${name}' ${why}` });
+	let value = v;
+	switch (p.type) {
+		case 'integer':
+		case 'number': {
+			if (typeof value === 'string' && NUMERIC.test(value)) value = Number(value);
+			if (typeof value !== 'number' || !Number.isFinite(value)) {
+				return fail(`must be ${p.type === 'integer' ? 'an integer' : 'a number'}.`);
+			}
+			if (p.type === 'integer' && !Number.isInteger(value)) return fail('must be an integer.');
+			if (p.minimum !== undefined && value < p.minimum) return fail(`must be >= ${p.minimum}.`);
+			if (p.maximum !== undefined && value > p.maximum) return fail(`must be <= ${p.maximum}.`);
+			break;
+		}
+		case 'string': {
+			if (typeof value !== 'string') return fail('must be a string.');
+			if (p.minLength !== undefined && value.length < p.minLength) {
+				return fail(`must be at least ${p.minLength} character(s).`);
+			}
+			if (p.maxLength !== undefined && value.length > p.maxLength) {
+				return fail(`must be at most ${p.maxLength} characters.`);
+			}
+			break;
+		}
+		case 'boolean': {
+			if (typeof value !== 'boolean') return fail('must be true or false.');
+			break;
+		}
+		case 'array': {
+			if (!Array.isArray(value)) return fail('must be an array.');
+			if (p.minItems !== undefined && value.length < p.minItems) {
+				return fail(`needs at least ${p.minItems} item(s).`);
+			}
+			if (p.maxItems !== undefined && value.length > p.maxItems) {
+				return fail(`allows at most ${p.maxItems} items.`);
+			}
+			if (p.items) {
+				const out: unknown[] = [];
+				for (let i = 0; i < value.length; i++) {
+					const r = checkValue(`${name}[${i}]`, value[i], p.items);
+					if (!r.ok) return r;
+					out.push(r.value);
+				}
+				value = out;
+			}
+			break;
+		}
+		default:
+			return fail('has an unsupported schema type.');
+	}
+	if (p.enum && !p.enum.includes(value as string | number)) {
+		return fail(`must be one of: ${p.enum.join(', ')}.`);
+	}
+	return { ok: true, value };
+}
+
+export function validateArgs(schema: ObjectSchema, raw: unknown): ValidateResult {
+	if (raw === undefined || raw === null) raw = {};
+	if (typeof raw !== 'object' || Array.isArray(raw)) {
+		return { ok: false, message: 'arguments must be a JSON object.' };
+	}
+	const props = schema.properties;
+	const allowed = Object.keys(props);
+	const args: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+		if (!Object.prototype.hasOwnProperty.call(props, k)) {
+			return {
+				ok: false,
+				message: `Unknown argument '${clip(k)}'. Allowed: ${allowed.join(', ') || '(none)'}.`,
+			};
+		}
+		if (v === null || v === undefined) continue;
+		const r = checkValue(k, v, props[k]);
+		if (!r.ok) return r;
+		args[k] = r.value;
+	}
+	for (const req of schema.required ?? []) {
+		if (!(req in args)) return { ok: false, message: `Missing required argument '${req}'.` };
+	}
+	return { ok: true, args };
+}

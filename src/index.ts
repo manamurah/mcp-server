@@ -1,16 +1,19 @@
 /**
  * ManaMurah MCP Server — Cloudflare Workers
  *
- * A remote MCP (Model Context Protocol) server that exposes 11
- * strongly-typed tools for Malaysian PriceCatcher consumer price data.
+ * A remote MCP (Model Context Protocol) server that exposes 15
+ * strongly-typed, read-only tools for Malaysian consumer price data
+ * (KPDN PriceCatcher weekly + FAMA daily).
  *
- * Architecture: this Worker is a thin JSON-RPC shim over the public
- * https://manamurah.com/api/v2/mcp/* surface. No credentials, no
- * backing database, no rate limiting of its own — upstream handles
- * caching + access. The Worker adds:
- *   - MCP JSON-RPC protocol framing
+ * Architecture: this Worker is a thin JSON-RPC shim over the
+ * https://manamurah.com/api/v2/mcp/* surface. No backing database;
+ * upstream handles caching. The Worker adds:
+ *   - MCP JSON-RPC protocol framing, Origin + MCP-Protocol-Version checks
+ *   - argument validation against each tool's inputSchema (only declared
+ *     arguments are forwarded upstream)
+ *   - per-caller + global rate limits on tools/call (Workers Rate Limiting)
+ *   - upstream failures mapped to isError tool results (see upstream.ts)
  *   - CORS for browser-based clients
- *   - Per-request isolation (no shared state between calls)
  *
  * Data: data.gov.my PriceCatcher — ~3,800 premises × ~756 items,
  * collected daily and published as weekly averages. 100% public
@@ -21,9 +24,18 @@
 // MCP JSON-RPC types
 // ---------------------------------------------------------------------
 
+interface ToolAnnotations {
+	readOnlyHint: boolean;
+	destructiveHint: boolean;
+	idempotentHint: boolean;
+	openWorldHint: boolean;
+}
+
 interface MCPTool {
 	name: string;
+	title: string;
 	description: string;
+	annotations: ToolAnnotations;
 	inputSchema: {
 		type: 'object';
 		properties: Record<string, JSONSchemaProp>;
@@ -66,6 +78,8 @@ import { recordMcp, type CallMeta } from './analytics.js';
 import { RESOURCES, listResources, readResource } from './resources.js';
 import { PROMPTS, listPrompts, getPrompt, resolveCompleter } from './prompts.js';
 import type { CompletionRef, CompletionContext } from './mcp-types.js';
+import { callUpstream, callerHash, toolError, type ToolResult } from './upstream.js';
+import { validateArgs } from './validate.js';
 
 // ---------------------------------------------------------------------
 // Server identity — single source of truth for serverInfo.version,
@@ -75,9 +89,17 @@ import type { CompletionRef, CompletionContext } from './mcp-types.js';
 
 const SERVER_NAME = 'manamurah';                  // MCP serverInfo.name
 const SERVER_PACKAGE_NAME = 'manamurah-mcp-server'; // human-facing
-const SERVER_VERSION = '2.14.0';
+const SERVER_VERSION = '2.15.0';
 const PROTOCOL_VERSION = '2025-06-18';                         // server's preferred/latest
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2024-11-05'] as const;
+
+// Values accepted in the MCP-Protocol-Version HTTP header. 2025-03-26 is
+// what the spec says to assume when the header is absent, and its wire
+// behaviour is identical here. Anything else present → 400 (spec MUST).
+const ACCEPTED_PROTOCOL_HEADERS: ReadonlySet<string> = new Set([
+	...SUPPORTED_PROTOCOL_VERSIONS,
+	'2025-03-26',
+]);
 
 function negotiateProtocol(requested: unknown): string {
 	return typeof requested === 'string' &&
@@ -112,6 +134,12 @@ interface Env {
 	WAE?: AnalyticsEngineDataset;
 	/** Rate limiter scoped to completion/complete (optional — absent in tests/dev). */
 	COMPLETION_RL?: RateLimitBinding;
+	/** tools/call limiter per caller hash (optional — absent in tests/dev). */
+	TOOL_CALLER_RL?: RateLimitBinding;
+	/** tools/call limiter, one global key per colo (optional). */
+	TOOL_GLOBAL_RL?: RateLimitBinding;
+	/** Shared secret for the manamurah.com MCP-trusted lane (wrangler secret). Unset = inert. */
+	MCP_UPSTREAM_KEY?: string;
 }
 
 // ---------------------------------------------------------------------
@@ -155,7 +183,9 @@ const FAMA_GRAINS_NO_DAERAH = ['national', 'state'] as const;
 // Tool catalogue — mirrors manamurah-mcp-2026's Pydantic models
 // ---------------------------------------------------------------------
 
-const TOOLS: MCPTool[] = [
+type ToolDef = Omit<MCPTool, 'title' | 'annotations'>;
+
+const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'search_items',
 		description:
@@ -184,7 +214,7 @@ const TOOLS: MCPTool[] = [
 	{
 		name: 'find_cheapest',
 		description:
-			"Return up to 10 premises with the lowest price this week, cheapest first. Anchor EITHER on a numeric item_code (one SKU — call search_items first to resolve a name) OR on a category slug (e.g. 'BERAS' for rice, 'AYAM' for chicken) to search across every SKU in that category and return each store's single cheapest one — use category when the user names a staple ('rice', 'chicken') rather than a specific product. For 'cheapest near me / near <place>', pass latitude+longitude (geocode the place yourself; don't ask for coordinates) with an optional radius_km. PriceCatcher samples only a few SKUs per store each week, so a narrow geo/chain/SKU filter is often empty — when that happens the query AUTO-WIDENS (drops chain, expands the radius, then falls back to district/state/national) and reports how far in `widened`+`widen_note`: surface that caveat instead of claiming a store has no stock.",
+			"Return up to 10 premises with the lowest price in the latest published week, cheapest first. Anchor EITHER on a numeric item_code (one SKU — call search_items first to resolve a name) OR on a category slug (e.g. 'BERAS' for rice, 'AYAM' for chicken) to search across every SKU in that category and return each store's single cheapest one — use category when the user names a staple ('rice', 'chicken') rather than a specific product. For 'cheapest near me / near <place>', pass latitude+longitude (geocode the place yourself; don't ask for coordinates) with an optional radius_km. PriceCatcher samples only a few SKUs per store each week, so a narrow geo/chain/SKU filter is often empty — when that happens the query AUTO-WIDENS (drops chain, expands the radius, then falls back to district/state/national) and reports how far in `widened`+`widen_note`: surface that caveat instead of claiming a store has no stock.",
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -305,7 +335,7 @@ const TOOLS: MCPTool[] = [
 	{
 		name: 'compare_prices',
 		description:
-			"Compare one item's current-week price across national / state / district / chain / urbanisation dimensions in a single call. Use for 'is this a good price' or 'how does X compare across states'. Resolve names to ids/slugs via the `manamurah://catalogue/items` and `manamurah://catalogue/states` resources.",
+			"Compare one item's latest published weekly price across national / state / district / chain / urbanisation dimensions in a single call. Use for 'is this a good price' or 'how does X compare across states'. Resolve names to ids/slugs via the `manamurah://catalogue/items` and `manamurah://catalogue/states` resources.",
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -341,7 +371,7 @@ const TOOLS: MCPTool[] = [
 	{
 		name: 'price_change',
 		description:
-			"Compare one item's current week to its price 1/3/6/12 months ago at any rollup scope (national / state / district / chain / urbanisation / region / chain_group). Returns current_week, comparison_week, absolute_change, pct_change, and direction (up/down/stable). Use for 'how much has X changed' questions. scope='chain_group' rolls premises up by storefront type — slug values 'supermarket', 'kedai-runcit', 'pasar' — and resolves on the monthly index (no period flag needed).",
+			"Compare one item's latest published week to its price 1/3/6/12 months ago at any rollup scope (national / state / district / chain / urbanisation / region / chain_group). Returns current_week, comparison_week, absolute_change, pct_change, and direction (up/down/stable). Use for 'how much has X changed' questions. scope='chain_group' rolls premises up by storefront type — slug values 'supermarket', 'kedai-runcit', 'pasar' — and resolves on the monthly index (no period flag needed).",
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -361,7 +391,7 @@ const TOOLS: MCPTool[] = [
 	{
 		name: 'top_movers',
 		description:
-			"The items that moved most in price this week vs last week (or month vs prev month with period='monthly'). Returns top N risers and fallers sorted by absolute percentage change. Use for 'what went up/down this week' or 'biggest price changes'. The scope filters (state / region / chain_group) are mutually exclusive — pass at most one. chain_group requires period='monthly' (storefront-type rollups only exist in the monthly index).",
+			"The items that moved most in price in the latest published week vs the week before (or month vs prev month with period='monthly'). Returns top N risers and fallers sorted by absolute percentage change. Use for 'what went up/down recently' or 'biggest price changes'. The scope filters (state / region / chain_group) are mutually exclusive — pass at most one. chain_group requires period='monthly' (storefront-type rollups only exist in the monthly index).",
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -651,53 +681,55 @@ const TOOLS: MCPTool[] = [
 	},
 ];
 
-// basket_watch is POST (JSON body of item_codes); every other tool is GET.
-const POST_TOOLS = new Set(['basket_watch']);
+// Human titles (shown by clients and the connector directory).
+const TOOL_TITLES: Record<string, string> = {
+	search_items: 'Search items',
+	find_cheapest: 'Find cheapest shops',
+	price_history: 'Weekly price history',
+	nearby_premises: 'Nearby shops',
+	compare_prices: 'Compare prices by area',
+	list_chains: 'List retail chains',
+	price_change: 'Price change over time',
+	top_movers: 'Top price movers',
+	category_trends: 'Category price trends',
+	basket_watch: 'Basket cost tracker',
+	chain_mom_movers: 'Chain monthly movers',
+	region_gap: 'Peninsular vs Borneo price gap',
+	fama_price_history: 'FAMA daily price history',
+	fama_margin: 'FAMA farm-to-retail margin',
+	fama_top_movers: 'FAMA daily price movers',
+};
 
-// ---------------------------------------------------------------------
-// Upstream proxy call
-// ---------------------------------------------------------------------
+// Every tool is a read-only lookup against an external, changing dataset.
+const READ_ONLY_ANNOTATIONS: ToolAnnotations = {
+	readOnlyHint: true,
+	destructiveHint: false,
+	idempotentHint: true,
+	openWorldHint: true,
+};
 
-async function callUpstream(
-	baseUrl: string,
-	toolName: string,
-	args: Record<string, unknown>,
-	meta?: CallMeta
-): Promise<unknown> {
-	const path = `/api/v2/mcp/${toolName}`;
+// Data notes appended to every description: currency, cadence, coverage.
+const PRICECATCHER_NOTE =
+	' Malaysia only. Prices are in RM (Malaysian ringgit). PriceCatcher figures are weekly averages, published about one week after the week ends.';
+const FAMA_NOTE =
+	' Malaysia only. Prices are in RM (Malaysian ringgit). FAMA figures are daily and usually a few days behind today.';
+const CATALOGUE_NOTE = ' Malaysia only (KPDN PriceCatcher catalogue).';
+const NO_PRICE_TOOLS = new Set(['search_items', 'list_chains', 'nearby_premises']);
 
-	let url = `${baseUrl}${path}`;
-	let init: RequestInit = {
-		headers: { 'User-Agent': 'manamurah-mcp-server/2.0' },
-	};
-
-	if (POST_TOOLS.has(toolName)) {
-		init = {
-			...init,
-			method: 'POST',
-			headers: { ...init.headers, 'Content-Type': 'application/json' },
-			body: JSON.stringify(args),
-		};
-	} else {
-		// Build query string from non-null scalar args.
-		const qs = new URLSearchParams();
-		for (const [k, v] of Object.entries(args)) {
-			if (v === null || v === undefined) continue;
-			qs.set(k, String(v));
-		}
-		const query = qs.toString();
-		if (query) url = `${url}?${query}`;
-	}
-
-	const resp = await fetch(url, init);
-	if (meta) meta.backendStatus = resp.status;
-	if (!resp.ok && resp.status >= 500) {
-		throw new Error(`Upstream ${resp.status}: ${await resp.text()}`);
-	}
-	// 200 and 4xx both carry a structured {status, reason, ...} envelope.
-	// Pass through so the LLM sees the business-level message.
-	return await resp.json();
+function dataNote(name: string): string {
+	if (name.startsWith('fama_')) return FAMA_NOTE;
+	return NO_PRICE_TOOLS.has(name) ? CATALOGUE_NOTE : PRICECATCHER_NOTE;
 }
+
+const TOOLS: MCPTool[] = TOOL_DEFS.map((t) => ({
+	name: t.name,
+	title: TOOL_TITLES[t.name] ?? t.name,
+	description: t.description + dataNote(t.name),
+	inputSchema: t.inputSchema,
+	annotations: READ_ONLY_ANNOTATIONS,
+}));
+
+const TOOL_BY_NAME: Map<string, MCPTool> = new Map(TOOLS.map((t) => [t.name, t]));
 
 // ---------------------------------------------------------------------
 // MCP handlers
@@ -856,18 +888,27 @@ function handleCompletion(request: MCPRequest, meta?: CallMeta): MCPResponse {
 	};
 }
 
+/** Per-request context for tools/call (contract headers + telemetry). */
+interface ToolCallContext {
+	meta?: CallMeta;
+	upstreamKey?: string;
+	caller?: string;
+}
+
+function toolResult(request: MCPRequest, result: ToolResult): MCPResponse {
+	return { jsonrpc: '2.0', id: request.id, result };
+}
+
 async function handleToolCall(
 	request: MCPRequest,
 	baseUrl: string,
-	meta?: CallMeta
+	ctx: ToolCallContext = {}
 ): Promise<MCPResponse> {
-	const params = (request.params ?? {}) as {
-		name?: string;
-		arguments?: Record<string, unknown>;
-	};
-	const name = params.name;
-	const args = params.arguments ?? {};
-	if (meta && name) meta.tool = name;
+	const { meta } = ctx;
+	const params = (request.params ?? {}) as { name?: unknown; arguments?: unknown };
+	const name = typeof params.name === 'string' ? params.name : undefined;
+	const tool = name ? TOOL_BY_NAME.get(name) : undefined;
+	if (meta && tool) meta.tool = tool.name;
 
 	if (!name) {
 		return {
@@ -876,58 +917,59 @@ async function handleToolCall(
 			error: { code: -32602, message: 'Missing tool name' },
 		};
 	}
-	if (!TOOLS.find((t) => t.name === name)) {
+	if (!tool) {
 		return {
 			jsonrpc: '2.0',
 			id: request.id,
-			error: { code: -32602, message: `Unknown tool: ${name}` },
+			error: { code: -32602, message: `Unknown tool: ${name.slice(0, 64)}` },
 		};
 	}
+
+	// Input validation errors are tool-execution errors (isError) so the
+	// model can read the message and correct its call.
+	const checked = validateArgs(tool.inputSchema, params.arguments);
+	if (!checked.ok) {
+		if (meta) meta.toolError = 'invalid_args';
+		return toolResult(request, toolError(`Invalid arguments for ${tool.name}: ${checked.message}`));
+	}
+	const args = checked.args;
 
 	// find_cheapest anchors on EITHER item_code OR category. This used to be a
 	// top-level `anyOf` in the input_schema, but that shape 400s the Anthropic
 	// Messages API, so the constraint is enforced here instead.
-	if (name === 'find_cheapest' && args.item_code == null && args.category == null) {
-		return {
-			jsonrpc: '2.0',
-			id: request.id,
-			error: {
-				code: -32602,
-				message: "find_cheapest requires either 'item_code' (a specific SKU from search_items) or 'category' (an item_category slug like 'BERAS').",
-			},
-		};
+	if (tool.name === 'find_cheapest' && args.item_code == null && args.category == null) {
+		if (meta) meta.toolError = 'invalid_args';
+		return toolResult(
+			request,
+			toolError(
+				"find_cheapest requires either 'item_code' (a specific SKU from search_items) or 'category' (an item_category slug like 'BERAS')."
+			)
+		);
 	}
 
-	try {
-		const data = await callUpstream(baseUrl, name, args, meta);
-		return {
-			jsonrpc: '2.0',
-			id: request.id,
-			result: {
-				// MCP content convention: text blocks for serialisation,
-				// with the raw payload also attached for structured clients.
-				content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-				structuredContent: data,
-			},
-		};
-	} catch (err) {
-		return {
-			jsonrpc: '2.0',
-			id: request.id,
-			error: {
-				code: -32603,
-				message: 'Tool execution failed',
-				data: err instanceof Error ? err.message : String(err),
-			},
-		};
+	const res = await callUpstream(baseUrl, tool.name, args, {
+		meta,
+		upstreamKey: ctx.upstreamKey,
+		caller: ctx.caller,
+	});
+	if (!res.ok) {
+		if (meta) meta.toolError = res.errorClass;
+		return toolResult(request, toolError(res.text));
 	}
+	return toolResult(request, {
+		// MCP content convention: text blocks for serialisation,
+		// with the raw payload also attached for structured clients.
+		content: [{ type: 'text', text: JSON.stringify(res.data, null, 2) }],
+		structuredContent: res.data,
+	});
 }
 
 async function handleMCP(
 	request: MCPRequest,
 	baseUrl: string,
-	meta?: CallMeta
+	ctx: ToolCallContext = {}
 ): Promise<MCPResponse> {
+	const { meta } = ctx;
 	try {
 		switch (request.method) {
 			case 'initialize':
@@ -935,7 +977,7 @@ async function handleMCP(
 			case 'tools/list':
 				return handleToolsList(request);
 			case 'tools/call':
-				return await handleToolCall(request, baseUrl, meta);
+				return await handleToolCall(request, baseUrl, ctx);
 			case 'prompts/list':
 				return { jsonrpc: '2.0', id: request.id, result: { prompts: listPrompts() } };
 			case 'prompts/get':
@@ -954,18 +996,15 @@ async function handleMCP(
 				return {
 					jsonrpc: '2.0',
 					id: request.id,
-					error: { code: -32601, message: `Method not found: ${request.method}` },
+					error: { code: -32601, message: `Method not found: ${String(request.method).slice(0, 64)}` },
 				};
 		}
 	} catch (err) {
+		console.error('[mcp] internal error', err instanceof Error ? err.message : String(err));
 		return {
 			jsonrpc: '2.0',
 			id: request.id,
-			error: {
-				code: -32603,
-				message: 'Internal error',
-				data: err instanceof Error ? err.message : String(err),
-			},
+			error: { code: -32603, message: 'Internal error' },
 		};
 	}
 }
@@ -977,14 +1016,60 @@ async function handleMCP(
 const CORS_HEADERS: Record<string, string> = {
 	'Access-Control-Allow-Origin': '*',
 	'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-	'Access-Control-Allow-Headers': 'Content-Type, Authorization, Mcp-Session-Id',
+	'Access-Control-Allow-Headers':
+		'Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID',
+	'Access-Control-Expose-Headers': 'Mcp-Session-Id',
 };
 
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(body: unknown, status = 200, extra?: Record<string, string>): Response {
 	return new Response(JSON.stringify(body), {
 		status,
-		headers: { 'Content-Type': 'application/json', ...CORS_HEADERS },
+		headers: { 'Content-Type': 'application/json', ...CORS_HEADERS, ...extra },
 	});
+}
+
+function rpcErrorResponse(status: number, code: number, message: string): Response {
+	return jsonResponse({ jsonrpc: '2.0', id: null, error: { code, message } }, status);
+}
+
+// Origin validation (MCP Streamable HTTP: servers MUST validate Origin).
+// No Origin = a server-to-server client (Claude.ai / ChatGPT connectors,
+// SDK clients) → allowed. A browser Origin must be on this list.
+const ALLOWED_ORIGIN_HOSTS: ReadonlySet<string> = new Set([
+	'manamurah.com',
+	'www.manamurah.com',
+	'mcp.manamurah.com',
+	'claude.ai',
+	'claude.com',
+	'chatgpt.com',
+]);
+const LOCAL_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+function isAllowedOrigin(origin: string | null): boolean {
+	if (origin === null) return true;
+	let u: URL;
+	try {
+		u = new URL(origin);
+	} catch {
+		return false;
+	}
+	if (LOCAL_HOSTS.has(u.hostname)) return u.protocol === 'http:' || u.protocol === 'https:';
+	return u.protocol === 'https:' && ALLOWED_ORIGIN_HOSTS.has(u.hostname);
+}
+
+// tools/call limits (Workers Rate Limiting, per colo). Retry hints match
+// the binding periods in wrangler.toml.
+const CALLER_RL_PERIOD_S = 10;
+const GLOBAL_RL_PERIOD_S = 60;
+
+/** true = allowed. Fails open when the binding is absent or throws. */
+async function underLimit(rl: RateLimitBinding | undefined, key: string): Promise<boolean> {
+	if (!rl) return true;
+	try {
+		return (await rl.limit({ key })).success;
+	} catch {
+		return true; // availability over strict limiting
+	}
 }
 
 export default {
@@ -999,11 +1084,22 @@ export default {
 
 		// MCP JSON-RPC endpoint
 		if (path === '/mcp' || path === '/mcp/') {
+			if (!isAllowedOrigin(request.headers.get('origin'))) {
+				return rpcErrorResponse(403, -32600, 'Origin not allowed');
+			}
 			if (request.method !== 'POST') {
 				return new Response('Method not allowed', {
 					status: 405,
 					headers: CORS_HEADERS,
 				});
+			}
+			const protoHeader = request.headers.get('mcp-protocol-version');
+			if (protoHeader !== null && !ACCEPTED_PROTOCOL_HEADERS.has(protoHeader)) {
+				return rpcErrorResponse(
+					400,
+					-32600,
+					`Unsupported MCP-Protocol-Version '${protoHeader.slice(0, 32)}'. Supported: ${[...ACCEPTED_PROTOCOL_HEADERS].join(', ')}.`
+				);
 			}
 			const userAgent = request.headers.get('user-agent');
 			let body: MCPRequest;
@@ -1052,16 +1148,22 @@ export default {
 				return new Response(null, { status: 202, headers: CORS_HEADERS });
 			}
 
+			// Opaque caller key: SHA-256 of the edge IP + Mcp-Session-Id (first
+			// 16 hex). Keys the limiters below and is sent upstream as
+			// x-mcp-caller (contract in upstream.ts). The raw IP never leaves.
+			const caller = await callerHash(
+				request.headers.get('cf-connecting-ip') ?? '',
+				request.headers.get('mcp-session-id') ?? ''
+			);
+
 			// Rate-limit completion/complete (highest-volume, in-memory method —
-			// the upstream 120/60s limit never sees it). Native CF binding, keyed
-			// on Mcp-Session-Id → IP. On trip, return an empty completion set (not
-			// an error). Fail-open if the binding is absent or throws.
+			// the upstream limit never sees it). Native CF binding, keyed on the
+			// caller hash (not the client-chosen session id alone). On trip,
+			// return an empty completion set (not an error). Fail-open if the
+			// binding is absent or throws.
 			const isCompletion = body?.method === 'completion/complete';
 			if (isCompletion && env.COMPLETION_RL) {
-				const key =
-					request.headers.get('mcp-session-id') ||
-					request.headers.get('cf-connecting-ip') ||
-					'anon';
+				const key = caller;
 				try {
 					const { success } = await env.COMPLETION_RL.limit({ key });
 					if (!success) {
@@ -1085,7 +1187,35 @@ export default {
 				}
 			}
 
-			const response = await handleMCP(body, baseUrl, meta);
+			// Rate-limit tools/call (the only method that reaches manamurah.com):
+			// per caller first, then one global key per colo. On trip, an
+			// isError tool result with a retry hint, so the model can tell the
+			// user instead of failing silently.
+			let response: MCPResponse;
+			const isToolCall = body?.method === 'tools/call';
+			let tripped = 0; // retry hint in seconds; 0 = not limited
+			if (isToolCall) {
+				if (!(await underLimit(env.TOOL_CALLER_RL, caller))) tripped = CALLER_RL_PERIOD_S;
+				else if (!(await underLimit(env.TOOL_GLOBAL_RL, 'global'))) tripped = GLOBAL_RL_PERIOD_S;
+			}
+			if (tripped) {
+				const toolName = (body.params as { name?: unknown } | undefined)?.name;
+				if (typeof toolName === 'string' && TOOL_BY_NAME.has(toolName)) meta.tool = toolName;
+				meta.toolError = 'rate_limited';
+				response = {
+					jsonrpc: '2.0',
+					id: body.id,
+					result: toolError(
+						`Too many price lookups right now. Retry in about ${tripped} s.`
+					),
+				};
+			} else {
+				response = await handleMCP(body, baseUrl, {
+					meta,
+					upstreamKey: env.MCP_UPSTREAM_KEY || undefined,
+					caller,
+				});
+			}
 			// clientInfo is only present on the `initialize` request; for
 			// every other method it stays '-' (the per-call client signal
 			// is the User-Agent, captured on all requests).
@@ -1107,8 +1237,9 @@ export default {
 					prompt: meta.prompt,
 					completionRef: meta.completionRef,
 					matchCount: meta.matchCount,
-					ok: !response.error,
+					ok: !response.error && !meta.toolError,
 					errorCode: response.error?.code,
+					errorClass: meta.toolError,
 					backendStatus: meta.backendStatus,
 					clientName: clientInfo?.name,
 					clientVersion: clientInfo?.version,
@@ -1116,7 +1247,14 @@ export default {
 					latencyMs: Date.now() - startedAt,
 				});
 			}
-			return jsonResponse(response);
+			// Sessionless server, but issue an Mcp-Session-Id on initialize so
+			// clients behind a shared egress IP (vendor connectors) get distinct
+			// caller keys. Never validated or required; DELETE stays 405.
+			const sessionHeader: Record<string, string> | undefined =
+				body?.method === 'initialize' && !response.error
+					? { 'Mcp-Session-Id': crypto.randomUUID() }
+					: undefined;
+			return jsonResponse(response, 200, sessionHeader);
 		}
 
 		// Changelog — markdown so registry crawlers / curl users can read
@@ -1151,7 +1289,7 @@ export default {
 				version: SERVER_VERSION,
 				title: 'ManaMurah MCP Server',
 				description:
-					'MCP server for Malaysian PriceCatcher consumer price data — 15 strongly-typed tools (search items, find cheapest premise, price history, MoM/YoY trends, basket watch, top movers, chain monthly movers, region gap ranker, more) + 6 reference resources (item catalogue, states, categories, chains, data freshness, methodology) + 4 guided prompts (fact-check a price claim, monthly basket cost, state-vs-national, where-is-cheapest) with argument autocomplete, sourced from data.gov.my PriceCatcher.',
+					'MCP server for Malaysian PriceCatcher consumer price data — 15 strongly-typed tools (search items, find cheapest premise, price history, MoM/YoY trends, basket watch, top movers, chain monthly movers, region gap ranker, more) + 6 reference resources (item catalogue, states, categories, chains, catalogue build week, methodology) + 4 guided prompts (fact-check a price claim, monthly basket cost, state-vs-national, where-is-cheapest) with argument autocomplete, sourced from data.gov.my PriceCatcher.',
 				websiteUrl: 'https://mcp.manamurah.com/',
 				repository: {
 					url: 'https://github.com/manamurah/mcp-server',
@@ -1177,7 +1315,7 @@ export default {
 					data_source: 'https://data.gov.my PriceCatcher',
 					data_license: 'Open Data Licence (Malaysia)',
 					auth: 'none — public read-only',
-					rate_limit: '120 req / 60s per IP',
+					rate_limit: 'tools/call: 30 per 10 s per caller, plus a global cap',
 					tool_count: TOOLS.length,
 					resource_count: RESOURCES.length,
 					prompt_count: PROMPTS.length,
@@ -1244,7 +1382,8 @@ export default {
 				upstream: baseUrl,
 
 				// Operational
-				rate_limit: '120 req / 60s per IP (enforced upstream)',
+				rate_limit:
+					'tools/call: 30 per 10 s per caller (IP + Mcp-Session-Id), plus a global cap; a limited call returns isError with a retry hint',
 				auth: 'none — public read-only',
 			});
 		}

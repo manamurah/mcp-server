@@ -162,8 +162,11 @@ LADANG/BORONG coverage at daerah grain is too sparse for an honest
 cut. `fama_price_history` accepts daerah for retail-only callers.
 
 All tools require zero setup beyond the MCP config above. No API
-keys. No rate limiting on the client side (upstream has a 12h KV
-edge cache so repeat queries are essentially free).
+keys. Every tool is read-only (`readOnlyHint: true`). Prices are in
+RM (Malaysian ringgit); PriceCatcher figures are weekly averages
+published about one week after the week ends; FAMA figures are daily.
+`tools/call` is limited to 30 calls per 10 s per caller plus a global
+cap; a limited call returns an `isError` result that says when to retry.
 
 ## Example conversation
 
@@ -274,14 +277,18 @@ MANAMURAH_API_BASE = "https://staging.manamurah.com"
 - **Tool response shape:** MCP `content: [{ type: "text", text: ... }]`
   blocks with the raw JSON payload also attached as
   `structuredContent` for clients that prefer it.
-- **Error handling:** business-level issues (invalid args, no data
-  for this week) come back as `{ "status": "no_data", "reason": ... }`
-  at HTTP 200 so the LLM can narrate them. Only transport/infra
-  failures raise JSON-RPC errors.
-- **Upstream errors:** 5xx on `/api/v2/mcp/*` bubbles up as JSON-RPC
-  `code: -32603` with the upstream status in `data`. 4xx passes
-  through unchanged (client validation error already shaped as a
-  JSON envelope on the upstream side).
+- **Error handling:** arguments are validated against each tool's
+  `inputSchema`; only declared arguments are forwarded upstream.
+  Invalid arguments, upstream `invalid_args`, upstream 4xx/429/5xx,
+  timeouts (10 s) and unreadable responses all come back as a tool
+  result with `isError: true` and a short message (with a retry time
+  where one applies). The upstream body is never echoed. `no_data`
+  stays a normal result so the LLM can narrate it. JSON-RPC errors are
+  kept for protocol problems (unknown tool or method, parse errors).
+- **HTTP checks:** a request with an `Origin` header must come from an
+  allowed origin (manamurah.com, claude.ai, claude.com, chatgpt.com,
+  localhost) or it gets 403; requests without `Origin` (server-side
+  clients) pass. An unsupported `MCP-Protocol-Version` header gets 400.
 
 ## Related
 
