@@ -9,6 +9,7 @@ import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.ts';
 import { readResource } from '../src/resources.ts';
+import { createHash } from 'node:crypto';
 
 type Captured = { url: string; headers: Record<string, string>; redirect?: RequestRedirect };
 const realFetch = globalThis.fetch;
@@ -354,4 +355,40 @@ test('MCP-Protocol-Version on initialize is not rejected (negotiated in the body
 	const r = await post('initialize', { protocolVersion: '2025-11-25' }, {}, { 'mcp-protocol-version': '2025-11-25' });
 	assert.equal(r.resp.status, 200);
 	assert.equal(r.json.result.protocolVersion, '2025-06-18');
+});
+
+// ── review round 2 ──
+
+test('x-mcp-caller matches the contract, recomputed independently (node:crypto)', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	await call('search_items', { query: 'beras' }, { MCP_UPSTREAM_KEY: 'k' }, { 'mcp-session-id': 'sess-a' });
+	const want = createHash('sha256').update('192.0.2.10|sess-a', 'utf8').digest('hex').slice(0, 16);
+	assert.equal(calls[0].headers['x-mcp-caller'], want);
+});
+
+test('per-IP tier: rotating session ids share one IP bucket (hashed, no raw IP)', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	const ipKeys: string[] = [];
+	const env = { TOOL_CALLER_RL: fakeRl(true), TOOL_IP_RL: fakeRl(true, ipKeys) };
+	await call('search_items', { query: 'beras' }, env, { 'mcp-session-id': 'a' });
+	await call('search_items', { query: 'beras' }, env, { 'mcp-session-id': 'b' });
+	assert.equal(ipKeys.length, 2);
+	assert.equal(ipKeys[0], ipKeys[1]);
+	assert.match(ipKeys[0], /^ip:[0-9a-f]{16}$/);
+	const keys: string[] = [];
+	const { json } = await call('search_items', { query: 'beras' }, {
+		TOOL_CALLER_RL: fakeRl(true),
+		TOOL_IP_RL: fakeRl(false),
+		TOOL_GLOBAL_RL: fakeRl(true, keys),
+	});
+	assert.equal(json.result.isError, true);
+	assert.match(json.result.content[0].text, /60 s/);
+	assert.equal(keys.length, 0, 'an IP trip does not spend the global bucket');
+	assert.equal(calls.length, 2);
+});
+
+test('Retry-After 0 → about 1 s (not the 30 s fallback)', async () => {
+	mockUpstream(() => okJson({}, 429, { 'Retry-After': '0' }));
+	const r = await call('search_items', { query: 'beras' });
+	assert.match(r.json.result.content[0].text, /about 1 s/);
 });

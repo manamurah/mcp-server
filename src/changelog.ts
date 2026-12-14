@@ -22,7 +22,8 @@ The project follows [semver](https://semver.org).
   \`annotations: { readOnlyHint: true, destructiveHint: false,
   idempotentHint: true, openWorldHint: true }\`.
 - **Rate limits on \`tools/call\`** (Workers Rate Limiting): 30 calls per 10 s
-  per caller, plus a global cap of 600 per minute per location. A limited
+  per caller, 300 per minute per address, plus a global cap of 600 per
+  minute per location. A limited
   call returns an \`isError\` result with a retry time.
 - **Mcp-Session-Id** is issued on \`initialize\` (never required or
   validated) so callers behind a shared egress address get separate limits.

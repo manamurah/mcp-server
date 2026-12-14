@@ -42,6 +42,16 @@ name = "TOOL_CALLER_RL"
 namespace_id = "2902"
 simple = { limit = 30, period = 10 }
 
+# TOOL_IP_RL: tools/call per edge IP (hashed) alone, so rotating
+# Mcp-Session-Id cannot multiply one client's allowance. Half the global cap,
+# so a single IP can never take the whole location's budget, yet high enough
+# that a vendor connector egress IP shared by many users is not throttled.
+# On trip: isError "retry in about 60 s".
+[[ratelimits]]
+name = "TOOL_IP_RL"
+namespace_id = "2904"
+simple = { limit = 300, period = 60 }
+
 # TOOL_GLOBAL_RL: tools/call, one key ("global") per location, so rotating
 # session ids cannot multiply the per-caller allowance. Sized to match the
 # manamurah.com MCP-trusted global cap (600/min per colo).

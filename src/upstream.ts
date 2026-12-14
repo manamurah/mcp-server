@@ -83,7 +83,8 @@ function retryAfterSeconds(header: string | null): number {
 		const at = Date.parse(h);
 		if (Number.isFinite(at)) n = Math.ceil((at - Date.now()) / 1000);
 	}
-	return Number.isFinite(n) && n > 0 ? Math.min(n, 3600) : UNAVAILABLE_RETRY_S;
+	if (!Number.isFinite(n)) return UNAVAILABLE_RETRY_S;
+	return Math.min(Math.max(n, 1), 3600); // 0 / past date → 1 s
 }
 
 function unavailable(detail: string): UpstreamResult {

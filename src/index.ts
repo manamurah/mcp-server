@@ -136,6 +136,8 @@ interface Env {
 	COMPLETION_RL?: RateLimitBinding;
 	/** tools/call limiter per caller hash (optional — absent in tests/dev). */
 	TOOL_CALLER_RL?: RateLimitBinding;
+	/** tools/call limiter per edge IP alone, so rotating Mcp-Session-Id cannot multiply a caller's allowance (optional). */
+	TOOL_IP_RL?: RateLimitBinding;
 	/** tools/call limiter, one global key per colo (optional). */
 	TOOL_GLOBAL_RL?: RateLimitBinding;
 	/** Shared secret for the manamurah.com MCP-trusted lane (wrangler secret). Unset = inert. */
@@ -1060,6 +1062,7 @@ function isAllowedOrigin(origin: string | null): boolean {
 // tools/call limits (Workers Rate Limiting, per colo). Retry hints match
 // the binding periods in wrangler.toml.
 const CALLER_RL_PERIOD_S = 10;
+const IP_RL_PERIOD_S = 60;
 const GLOBAL_RL_PERIOD_S = 60;
 
 /** true = allowed. Fails open when the binding is absent or throws. */
@@ -1195,14 +1198,20 @@ export default {
 			}
 
 			// Rate-limit tools/call (the only method that reaches manamurah.com):
-			// per caller first, then one global key per colo. On trip, an
+			// per caller first, then per IP, then one global key per colo. On trip, an
 			// isError tool result with a retry hint, so the model can tell the
 			// user instead of failing silently.
 			let response: MCPResponse;
 			const isToolCall = body?.method === 'tools/call';
 			let tripped = 0; // retry hint in seconds; 0 = not limited
 			if (isToolCall) {
+				// Per-IP tier: the session id is client-chosen, so (ip|session)
+				// alone can be rotated. Keyed on a hash, never the raw IP; set
+				// well above one caller's share so a shared vendor egress IP
+				// (many connector users) is not throttled as one person.
+				const ipKey = `ip:${await callerHash(request.headers.get('cf-connecting-ip') ?? '', '')}`;
 				if (!(await underLimit(env.TOOL_CALLER_RL, caller))) tripped = CALLER_RL_PERIOD_S;
+				else if (!(await underLimit(env.TOOL_IP_RL, ipKey))) tripped = IP_RL_PERIOD_S;
 				else if (!(await underLimit(env.TOOL_GLOBAL_RL, 'global'))) tripped = GLOBAL_RL_PERIOD_S;
 			}
 			if (tripped) {
@@ -1322,7 +1331,7 @@ export default {
 					data_source: 'https://data.gov.my PriceCatcher',
 					data_license: 'Open Data Licence (Malaysia)',
 					auth: 'none — public read-only',
-					rate_limit: 'tools/call: 30 per 10 s per caller, plus a global cap',
+					rate_limit: 'tools/call: 30 per 10 s per caller, 300 per 60 s per address, plus a global cap',
 					tool_count: TOOLS.length,
 					resource_count: RESOURCES.length,
 					prompt_count: PROMPTS.length,
@@ -1390,7 +1399,7 @@ export default {
 
 				// Operational
 				rate_limit:
-					'tools/call: 30 per 10 s per caller (IP + Mcp-Session-Id), plus a global cap; a limited call returns isError with a retry hint',
+					'tools/call: 30 per 10 s per caller (IP + Mcp-Session-Id), 300 per 60 s per IP, plus a global cap; a limited call returns isError with a retry hint',
 				auth: 'none — public read-only',
 			});
 		}
