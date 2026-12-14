@@ -73,7 +73,11 @@ export interface CatalogueDistrict {
 	district: string; // canonical district name — the value find_cheapest's `district` expects
 }
 
-/** Frozen 3-field contract for the `manamurah://meta/latest-week` resource. */
+/**
+ * Build-time catalogue week + coverage. Since 2.15.0 the
+ * `manamurah://meta/latest-week` resource serves it as `catalogue_weekdate`
+ * (plus a note) so clients do not report it as the latest price week.
+ */
 export interface LatestWeekMeta {
 	latest_weekdate: string;
 	premises_reporting: number;

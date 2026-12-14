@@ -37,8 +37,10 @@ test('no tool input_schema has a top-level combinator (Anthropic API 400 guard)'
 });
 
 test('find_cheapest rejects calls with neither item_code nor category', async () => {
+	// 2.15.0: input-validation failures are isError tool results (the model
+	// can read and self-correct), not JSON-RPC protocol errors.
 	const { result, error } = await rpc('tools/call', { name: 'find_cheapest', arguments: {} });
-	assert.equal(result, undefined, 'no result when args invalid');
-	assert.equal(error?.code, -32602, 'invalid-params error code');
-	assert.match(error?.message ?? '', /item_code.*category|category.*item_code/i);
+	assert.equal(error, undefined, 'no protocol error');
+	assert.equal(result?.isError, true, 'isError tool result');
+	assert.match(result?.content?.[0]?.text ?? '', /item_code.*category|category.*item_code/i);
 });

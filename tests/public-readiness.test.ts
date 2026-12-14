@@ -1,0 +1,394 @@
+/**
+ * 2.15.0 public-listing readiness: tool titles + annotations, argument
+ * validation (only declared args go upstream), upstream failures as isError,
+ * the manamurah.com contract headers, rate limits, Origin and
+ * MCP-Protocol-Version checks, CORS, and the catalogue-build-week resource.
+ * Upstream is a mocked globalThis.fetch; no network. Run: pnpm test
+ */
+import { test, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import worker from '../src/index.ts';
+import { readResource } from '../src/resources.ts';
+import { createHash } from 'node:crypto';
+
+type Captured = { url: string; headers: Record<string, string>; redirect?: RequestRedirect };
+const realFetch = globalThis.fetch;
+let calls: Captured[] = [];
+
+function mockUpstream(make: () => Response | Promise<Response>) {
+	calls = [];
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const h: Record<string, string> = {};
+		for (const [k, v] of Object.entries((init?.headers ?? {}) as Record<string, string>)) {
+			h[k.toLowerCase()] = v;
+		}
+		calls.push({ url: String(input), headers: h, redirect: init?.redirect });
+		return make();
+	}) as typeof fetch;
+}
+afterEach(() => {
+	globalThis.fetch = realFetch;
+});
+
+const okJson = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+	new Response(JSON.stringify(body), {
+		status,
+		headers: { 'Content-Type': 'application/json', ...headers },
+	});
+
+async function post(
+	method: string,
+	params?: unknown,
+	env: unknown = {},
+	headers: Record<string, string> = {}
+) {
+	const req = new Request('https://mcp.manamurah.com/mcp', {
+		method: 'POST',
+		headers: {
+			'Content-Type': 'application/json',
+			'user-agent': 'test/1.0',
+			'cf-connecting-ip': '192.0.2.10',
+			...headers,
+		},
+		body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+	});
+	const resp = await worker.fetch(req, env as never);
+	const text = await resp.text();
+	return { resp, json: text ? (JSON.parse(text) as { result?: any; error?: any }) : {} };
+}
+
+const call = (name: string, args: unknown, env: unknown = {}, headers = {}) =>
+	post('tools/call', { name, arguments: args }, env, headers);
+
+// ── 1. titles + annotations ──
+
+test('every tool has a title and read-only annotations', async () => {
+	const { json } = await post('tools/list');
+	const tools = json.result.tools as any[];
+	assert.equal(tools.length, 15);
+	for (const t of tools) {
+		assert.ok(typeof t.title === 'string' && t.title.length > 0 && t.title !== t.name, `${t.name} title`);
+		assert.deepEqual(
+			t.annotations,
+			{ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+			`${t.name} annotations`
+		);
+	}
+});
+
+test('descriptions: RM + Malaysia on price tools, no "this week" wording', async () => {
+	const { json } = await post('tools/list');
+	for (const t of json.result.tools as any[]) {
+		assert.match(t.description, /Malaysia only/, `${t.name} scope`);
+		assert.doesNotMatch(t.description, /this week|current week|current-week/i, `${t.name} wording`);
+		if (!['search_items', 'list_chains', 'nearby_premises'].includes(t.name)) {
+			assert.match(t.description, /RM \(Malaysian ringgit\)/, `${t.name} currency`);
+		}
+	}
+});
+
+// ── 3. argument validation ──
+
+test('undeclared argument (dbg) is rejected and never sent upstream', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	const { json } = await call('search_items', { query: 'beras', dbg: 1 });
+	assert.equal(json.result.isError, true);
+	assert.match(json.result.content[0].text, /Unknown argument 'dbg'/);
+	assert.equal(calls.length, 0);
+});
+
+test('out-of-range / wrong-type / enum arguments → isError, no upstream call', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	for (const [name, args] of [
+		['price_history', { item_code: 1, weeks: 99 }],
+		['price_history', { item_code: 'abc' }],
+		['price_change', { item_code: 1, months: 2 }],
+		['search_items', {}],
+		['basket_watch', { item_codes: [] }],
+		['search_items', { query: 'x'.repeat(65) }],
+	] as const) {
+		const { json } = await call(name, args);
+		assert.equal(json.result?.isError, true, `${name} ${JSON.stringify(args).slice(0, 40)}`);
+	}
+	assert.equal(calls.length, 0);
+});
+
+test('only declared args are forwarded; numeric strings coerced; nulls dropped', async () => {
+	mockUpstream(() => okJson({ status: 'ok', series: [] }));
+	const { json } = await call('price_history', { item_code: '1', weeks: 4, scope: null });
+	assert.equal(json.result.isError, undefined);
+	const u = new URL(calls[0].url);
+	assert.equal(u.pathname, '/api/v2/mcp/price_history');
+	assert.deepEqual([...u.searchParams.keys()].sort(), ['item_code', 'weeks']);
+	assert.equal(u.searchParams.get('item_code'), '1');
+});
+
+// ── 2. upstream failures → isError ──
+
+test('upstream 5xx HTML → isError, body never echoed, no -32603', async () => {
+	mockUpstream(() => new Response('<!doctype html><title>Internal Error</title>', { status: 500 }));
+	const { json } = await call('search_items', { query: 'beras' });
+	assert.equal(json.error, undefined);
+	assert.equal(json.result.isError, true);
+	const text = json.result.content[0].text;
+	assert.match(text, /temporarily unavailable.*retry in about 30 s/i);
+	assert.doesNotMatch(text, /doctype|Internal Error/i);
+});
+
+test('upstream 429 → isError with the Retry-After seconds', async () => {
+	mockUpstream(() => okJson({ error: 'rate_limit_exceeded' }, 429, { 'Retry-After': '42' }));
+	const { json } = await call('search_items', { query: 'beras' });
+	assert.equal(json.result.isError, true);
+	assert.match(json.result.content[0].text, /42 s/);
+});
+
+test('upstream timeout → isError', async () => {
+	mockUpstream(() => {
+		throw new DOMException('The operation timed out.', 'TimeoutError');
+	});
+	const { json } = await call('search_items', { query: 'beras' });
+	assert.equal(json.result.isError, true);
+	assert.match(json.result.content[0].text, /timed out/);
+});
+
+test('non-JSON 200 and oversize bodies → isError', async () => {
+	mockUpstream(() => new Response('not json', { status: 200 }));
+	let r = await call('search_items', { query: 'beras' });
+	assert.equal(r.json.result.isError, true);
+	mockUpstream(() => new Response('x'.repeat(300 * 1024), { status: 200 }));
+	r = await call('search_items', { query: 'beras' });
+	assert.equal(r.json.result.isError, true);
+	assert.match(r.json.result.content[0].text, /too large/);
+});
+
+test('business error (invalid_args) and 4xx → isError with the upstream message', async () => {
+	mockUpstream(() => okJson({ status: 'invalid_args', reason: 'item_code must be a positive integer' }));
+	let r = await call('compare_prices', { item_code: 999999 });
+	assert.equal(r.json.result.isError, true);
+	assert.match(r.json.result.content[0].text, /item_code must be a positive integer/);
+	mockUpstream(() => okJson({ status: 'invalid_args', reason: 'scope_value required' }, 400));
+	r = await call('price_history', { item_code: 1, scope: 'state' });
+	assert.equal(r.json.result.isError, true);
+	assert.match(r.json.result.content[0].text, /scope_value required/);
+});
+
+test('no_data stays a normal (non-error) result', async () => {
+	mockUpstream(() => okJson({ status: 'no_data', reason: 'nothing this week' }));
+	const { json } = await call('compare_prices', { item_code: 1 });
+	assert.equal(json.result.isError, undefined);
+	assert.equal(json.result.structuredContent.status, 'no_data');
+});
+
+test('find_cheapest with no anchor → isError (not -32602)', async () => {
+	const { json } = await call('find_cheapest', { state: 'Selangor' });
+	assert.equal(json.result.isError, true);
+});
+
+// ── 4. contract headers ──
+
+test('no MCP_UPSTREAM_KEY → no contract headers (inert)', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	await call('search_items', { query: 'beras' });
+	assert.equal(calls[0].headers['x-mcp-upstream-key'], undefined);
+	assert.equal(calls[0].headers['x-mcp-caller'], undefined);
+});
+
+test('MCP_UPSTREAM_KEY set → key + opaque 16-hex caller, never the raw IP', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	await call('search_items', { query: 'beras' }, { MCP_UPSTREAM_KEY: 'test-secret' }, {
+		'mcp-session-id': 'sess-a',
+	});
+	const h = calls[0].headers;
+	assert.equal(h['x-mcp-upstream-key'], 'test-secret');
+	assert.match(h['x-mcp-caller'], /^[0-9a-f]{16}$/);
+	assert.ok(!JSON.stringify(calls[0]).includes('192.0.2.10'));
+	// Different session → different caller key.
+	await call('search_items', { query: 'beras' }, { MCP_UPSTREAM_KEY: 'test-secret' }, {
+		'mcp-session-id': 'sess-b',
+	});
+	assert.equal(calls.length, 2);
+	assert.notEqual(calls[1].headers['x-mcp-caller'], h['x-mcp-caller']);
+});
+
+// ── 5. rate limits ──
+
+function fakeRl(success: boolean, keys: string[] = []) {
+	return {
+		limit: async ({ key }: { key: string }) => {
+			keys.push(key);
+			return { success };
+		},
+	};
+}
+
+test('per-caller limit trip → isError retry ~10 s, no upstream call', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	const keys: string[] = [];
+	const { json } = await call('search_items', { query: 'beras' }, { TOOL_CALLER_RL: fakeRl(false, keys) });
+	assert.equal(json.result.isError, true);
+	assert.match(json.result.content[0].text, /10 s/);
+	assert.equal(calls.length, 0);
+	assert.match(keys[0], /^[0-9a-f]{16}$/);
+});
+
+test('global limit trip → isError retry ~60 s', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	const keys: string[] = [];
+	const { json } = await call('search_items', { query: 'beras' }, {
+		TOOL_CALLER_RL: fakeRl(true),
+		TOOL_GLOBAL_RL: fakeRl(false, keys),
+	});
+	assert.equal(json.result.isError, true);
+	assert.match(json.result.content[0].text, /60 s/);
+	assert.deepEqual(keys, ['global']);
+});
+
+test('limiters pass → upstream called; non-tool methods never hit the tool limiter', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	const keys: string[] = [];
+	const env = { TOOL_CALLER_RL: fakeRl(true, keys), TOOL_GLOBAL_RL: fakeRl(true, keys) };
+	const { json } = await call('search_items', { query: 'beras' }, env);
+	assert.equal(json.result.isError, undefined);
+	assert.equal(calls.length, 1);
+	keys.length = 0;
+	await post('tools/list', undefined, env);
+	assert.equal(keys.length, 0);
+});
+
+test('COMPLETION_RL is keyed on the caller hash, not the raw session id', async () => {
+	const keys: string[] = [];
+	await post(
+		'completion/complete',
+		{ ref: { type: 'ref/prompt', name: 'banding-bandar-vs-nasional' }, argument: { name: 'negeri', value: 'pul' } },
+		{ COMPLETION_RL: fakeRl(true, keys) },
+		{ 'mcp-session-id': 'client-chosen' }
+	);
+	assert.match(keys[0], /^[0-9a-f]{16}$/);
+});
+
+// ── 6/7. Origin, MCP-Protocol-Version, CORS, session id ──
+
+test('Origin: absent or allowlisted passes; unknown → 403', async () => {
+	assert.equal((await post('ping')).resp.status, 200);
+	for (const o of ['https://claude.ai', 'https://chatgpt.com', 'https://manamurah.com', 'http://localhost:6274']) {
+		assert.equal((await post('ping', undefined, {}, { origin: o })).resp.status, 200, o);
+	}
+	for (const o of ['https://evil.example', 'http://manamurah.com', 'https://claude.ai.evil.example', 'null']) {
+		assert.equal((await post('ping', undefined, {}, { origin: o })).resp.status, 403, o);
+	}
+});
+
+test('MCP-Protocol-Version: supported passes, unsupported → 400', async () => {
+	for (const v of ['2025-06-18', '2024-11-05', '2025-03-26']) {
+		assert.equal((await post('ping', undefined, {}, { 'mcp-protocol-version': v })).resp.status, 200, v);
+	}
+	const bad = await post('ping', undefined, {}, { 'mcp-protocol-version': '1900-01-01' });
+	assert.equal(bad.resp.status, 400);
+	assert.equal(bad.json.error.code, -32600);
+});
+
+test('CORS preflight allows MCP-Protocol-Version and exposes Mcp-Session-Id', async () => {
+	const resp = await worker.fetch(
+		new Request('https://mcp.manamurah.com/mcp', { method: 'OPTIONS' }),
+		{} as never
+	);
+	assert.match(resp.headers.get('access-control-allow-headers') ?? '', /MCP-Protocol-Version/);
+	assert.match(resp.headers.get('access-control-expose-headers') ?? '', /Mcp-Session-Id/);
+});
+
+test('initialize issues an Mcp-Session-Id; other methods do not', async () => {
+	const init = await post('initialize', { protocolVersion: '2025-06-18' });
+	assert.match(init.resp.headers.get('mcp-session-id') ?? '', /^[0-9a-f-]{36}$/);
+	assert.equal(init.json.result.serverInfo.version, '2.15.0');
+	const ping = await post('ping');
+	assert.equal(ping.resp.headers.get('mcp-session-id'), null);
+});
+
+// ── 8. catalogue build week ──
+
+test('latest-week resource is labelled as the catalogue build week', () => {
+	const res = readResource('manamurah://meta/latest-week');
+	assert.ok(res.ok);
+	if (!res.ok) return;
+	const p = JSON.parse(res.contents[0].text);
+	assert.equal(typeof p.catalogue_weekdate, 'string');
+	assert.equal(p.latest_weekdate, undefined);
+	assert.match(p.note, /not the latest price data/);
+});
+
+// ── review round 1 ──
+
+test('upstream 429 is classified from headers; HTTP-date Retry-After honoured', async () => {
+	mockUpstream(() => new Response('x'.repeat(300 * 1024), { status: 429, headers: { 'Retry-After': '120' } }));
+	let r = await call('search_items', { query: 'beras' });
+	assert.equal(r.json.result.isError, true);
+	assert.match(r.json.result.content[0].text, /120 s/);
+	const at = new Date(Date.now() + 90_000).toUTCString();
+	mockUpstream(() => okJson({}, 429, { 'Retry-After': at }));
+	r = await call('search_items', { query: 'beras' });
+	const s = Number(/about (\d+) s/.exec(r.json.result.content[0].text)?.[1]);
+	assert.ok(s >= 85 && s <= 91, String(s));
+});
+
+test('with the key set, redirects are not followed (secret stays on origin)', async () => {
+	mockUpstream(() => new Response(null, { status: 302, headers: { Location: 'https://elsewhere.example/' } }));
+	const r = await call('search_items', { query: 'beras' }, { MCP_UPSTREAM_KEY: 'test-secret' });
+	assert.equal(calls[0].redirect, 'manual');
+	assert.equal(calls.length, 1);
+	assert.equal(r.json.result.isError, true);
+	mockUpstream(() => okJson({ status: 'ok' }));
+	await call('search_items', { query: 'beras' });
+	assert.equal(calls[0].redirect, undefined, 'no key → default redirect handling (unchanged)');
+});
+
+test('string length counts code points; a number is accepted for a string field', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	const q = '\u{20000}'.repeat(64); // 64 code points, 128 UTF-16 units
+	let r = await call('search_items', { query: q });
+	assert.equal(r.json.result.isError, undefined);
+	r = await call('price_history', { item_code: 1, scope: 'state', scope_value: 10 });
+	assert.equal(r.json.result.isError, undefined);
+	assert.match(calls[calls.length - 1].url, /scope_value=10/);
+});
+
+test('MCP-Protocol-Version on initialize is not rejected (negotiated in the body)', async () => {
+	const r = await post('initialize', { protocolVersion: '2025-11-25' }, {}, { 'mcp-protocol-version': '2025-11-25' });
+	assert.equal(r.resp.status, 200);
+	assert.equal(r.json.result.protocolVersion, '2025-06-18');
+});
+
+// ── review round 2 ──
+
+test('x-mcp-caller matches the contract, recomputed independently (node:crypto)', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	await call('search_items', { query: 'beras' }, { MCP_UPSTREAM_KEY: 'k' }, { 'mcp-session-id': 'sess-a' });
+	const want = createHash('sha256').update('192.0.2.10|sess-a', 'utf8').digest('hex').slice(0, 16);
+	assert.equal(calls[0].headers['x-mcp-caller'], want);
+});
+
+test('per-IP tier: rotating session ids share one IP bucket (hashed, no raw IP)', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	const ipKeys: string[] = [];
+	const env = { TOOL_CALLER_RL: fakeRl(true), TOOL_IP_RL: fakeRl(true, ipKeys) };
+	await call('search_items', { query: 'beras' }, env, { 'mcp-session-id': 'a' });
+	await call('search_items', { query: 'beras' }, env, { 'mcp-session-id': 'b' });
+	assert.equal(ipKeys.length, 2);
+	assert.equal(ipKeys[0], ipKeys[1]);
+	assert.match(ipKeys[0], /^ip:[0-9a-f]{16}$/);
+	const keys: string[] = [];
+	const { json } = await call('search_items', { query: 'beras' }, {
+		TOOL_CALLER_RL: fakeRl(true),
+		TOOL_IP_RL: fakeRl(false),
+		TOOL_GLOBAL_RL: fakeRl(true, keys),
+	});
+	assert.equal(json.result.isError, true);
+	assert.match(json.result.content[0].text, /60 s/);
+	assert.equal(keys.length, 0, 'an IP trip does not spend the global bucket');
+	assert.equal(calls.length, 2);
+});
+
+test('Retry-After 0 → about 1 s (not the 30 s fallback)', async () => {
+	mockUpstream(() => okJson({}, 429, { 'Retry-After': '0' }));
+	const r = await call('search_items', { query: 'beras' });
+	assert.match(r.json.result.content[0].text, /about 1 s/);
+});

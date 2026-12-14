@@ -64,9 +64,9 @@ export const RESOURCES: readonly MCPResource[] = [
 	{
 		uri: 'manamurah://meta/latest-week',
 		name: 'latest-week',
-		title: 'Data freshness',
+		title: 'Catalogue build week',
 		description:
-			'Current data week + coverage: latest_weekdate, premises_reporting, items_with_data. Read this to know how fresh the prices are.',
+			'The week this bundled reference catalogue was built from, with its coverage (premises_reporting, items_with_data). It is NOT the latest price week: every price tool response carries its own week/date field, which is the freshness to report.',
 		mimeType: 'application/json',
 		kind: 'embedded',
 	},
@@ -99,7 +99,15 @@ function buildText(uri: string): string {
 		case 'manamurah://catalogue/chains':
 			return JSON.stringify({ weekdate: LATEST_WEEK, chains: CHAINS });
 		case 'manamurah://meta/latest-week':
-			return JSON.stringify(LATEST_WEEK_META);
+			// Build-time constant: label it as such so no client reports it as
+			// the current data week (live prices are weeks/months newer).
+			return JSON.stringify({
+				catalogue_weekdate: LATEST_WEEK_META.latest_weekdate,
+				premises_reporting: LATEST_WEEK_META.premises_reporting,
+				items_with_data: LATEST_WEEK_META.items_with_data,
+				note:
+					'Week the bundled catalogue was built from, not the latest price data. Price tools return their own weekdate; use that for freshness. PriceCatcher weeks are published about one week after the week ends.',
+			});
 		case 'manamurah://docs/methodology':
 			return METHODOLOGY_MD;
 		default:

@@ -20,7 +20,9 @@
  *   blob2  tool       tool name for tools/call, else '-'
  *   blob3  outcome    'ok' | 'error'
  *   blob4  err_class  '-' | 'parse' | 'method_not_found' | 'invalid_params' |
- *                     'internal' | 'rpc_error'
+ *                     'internal' | 'rpc_error' | isError tool results (2.15.0):
+ *                     'invalid_args' | 'upstream_unavailable' | 'upstream_429' |
+ *                     'upstream_4xx' | 'rate_limited'
  *   blob5  client     MCP clientInfo.name from initialize, else '-'
  *   blob6  client_ver MCP clientInfo.version from initialize, else '-'
  *   blob7  user_agent truncated to 128 chars, else '-'
@@ -46,6 +48,8 @@ export interface CallMeta {
 	matchCount?: number;
 	/** Upstream /api/v2/mcp HTTP status (set by callUpstream). */
 	backendStatus?: number;
+	/** tools/call returned isError: low-cardinality class (set by handleToolCall / limiter). */
+	toolError?: string;
 }
 
 /** Minimal structural type — decouples this module from global env typing. */
@@ -62,6 +66,8 @@ export interface McpTelemetryPoint {
 	tool?: string;
 	ok: boolean;
 	errorCode?: number;
+	/** Overrides the class derived from errorCode (isError tool results). */
+	errorClass?: string;
 	backendStatus?: number;
 	clientName?: string;
 	clientVersion?: string;
@@ -111,7 +117,7 @@ export function recordMcp(wae: WaeBinding | undefined, p: McpTelemetryPoint): vo
 				p.method || '-',
 				tool,
 				p.ok ? 'ok' : 'error',
-				errClass(p.errorCode),
+				p.errorClass ? trunc(p.errorClass, 32) : errClass(p.errorCode),
 				trunc(p.clientName, 64),
 				trunc(p.clientVersion, 32),
 				trunc(p.userAgent, 128),

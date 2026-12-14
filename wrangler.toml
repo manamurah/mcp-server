@@ -25,14 +25,46 @@ custom_domain = true
 binding = "WAE"
 dataset = "manamurah_mcp"
 
-# Native Workers Rate Limiting (GA) — scoped to completion/complete, the only
-# in-memory per-keystroke method (the upstream 120/60s limit never sees it).
-# Keyed on Mcp-Session-Id -> IP in the handler; on trip the handler returns an
-# empty completion set (not an error). period must be 10 or 60.
+# Native Workers Rate Limiting (GA). Limits are per Cloudflare location.
+# period must be 10 or 60. Every key is the opaque caller hash
+# (SHA-256 of IP + Mcp-Session-Id, see src/upstream.ts) except the global one.
+#
+# COMPLETION_RL: completion/complete, the in-memory per-keystroke method (the
+# upstream limit never sees it). On trip: an empty completion set.
 [[ratelimits]]
 name = "COMPLETION_RL"
 namespace_id = "2901"
 simple = { limit = 60, period = 10 }
+
+# TOOL_CALLER_RL: tools/call per caller. On trip: isError "retry in about 10 s".
+[[ratelimits]]
+name = "TOOL_CALLER_RL"
+namespace_id = "2902"
+simple = { limit = 30, period = 10 }
+
+# TOOL_IP_RL: tools/call per edge IP (hashed) alone, so rotating
+# Mcp-Session-Id cannot multiply one client's allowance. Half the global cap,
+# so a single IP can never take the whole location's budget, yet high enough
+# that a vendor connector egress IP shared by many users is not throttled.
+# On trip: isError "retry in about 60 s".
+[[ratelimits]]
+name = "TOOL_IP_RL"
+namespace_id = "2904"
+simple = { limit = 300, period = 60 }
+
+# TOOL_GLOBAL_RL: tools/call, one key ("global") per location, so rotating
+# session ids cannot multiply the per-caller allowance. Sized to match the
+# manamurah.com MCP-trusted global cap (600/min per colo).
+# On trip: isError "retry in about 60 s".
+[[ratelimits]]
+name = "TOOL_GLOBAL_RL"
+namespace_id = "2903"
+simple = { limit = 600, period = 60 }
+
+# Secret (not in this file): MCP_UPSTREAM_KEY — shared with the manamurah.com
+# Worker. When set, upstream calls carry x-mcp-upstream-key + x-mcp-caller and
+# get MCP's own allowance there. Unset = inert (today's behaviour).
+#   wrangler secret put MCP_UPSTREAM_KEY   (pipe the value in; never echo it)
 
 # Environment variants (inherit [vars] unless overridden).
 [env.staging]
