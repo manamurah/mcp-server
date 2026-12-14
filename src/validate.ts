@@ -8,9 +8,10 @@
  * properties, so an undeclared parameter (e.g. upstream's `dbg`) can never
  * reach manamurah.com.
  *
- * Lenient on two things models commonly do: null/undefined for an optional
- * field means "absent", and a numeric string ("5") is accepted for a
- * number/integer field and coerced.
+ * Lenient on things models commonly do: null/undefined for an optional
+ * field means "absent", a numeric string ("5") is accepted for a
+ * number/integer field and coerced, and a number is accepted for a string
+ * field as its decimal text.
  */
 
 export interface SchemaProp {
@@ -59,11 +60,15 @@ function checkValue(name: string, v: unknown, p: SchemaProp): ValueResult {
 			break;
 		}
 		case 'string': {
+			// Models sometimes send a code as a bare number; accept it as text.
+			if (typeof value === 'number' && Number.isFinite(value)) value = String(value);
 			if (typeof value !== 'string') return fail('must be a string.');
-			if (p.minLength !== undefined && value.length < p.minLength) {
+			// JSON Schema lengths count code points, not UTF-16 units.
+			const len = [...value].length;
+			if (p.minLength !== undefined && len < p.minLength) {
 				return fail(`must be at least ${p.minLength} character(s).`);
 			}
-			if (p.maxLength !== undefined && value.length > p.maxLength) {
+			if (p.maxLength !== undefined && len > p.maxLength) {
 				return fail(`must be at most ${p.maxLength} characters.`);
 			}
 			break;

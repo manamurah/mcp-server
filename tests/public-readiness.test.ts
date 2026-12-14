@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import worker from '../src/index.ts';
 import { readResource } from '../src/resources.ts';
 
-type Captured = { url: string; headers: Record<string, string> };
+type Captured = { url: string; headers: Record<string, string>; redirect?: RequestRedirect };
 const realFetch = globalThis.fetch;
 let calls: Captured[] = [];
 
@@ -21,7 +21,7 @@ function mockUpstream(make: () => Response | Promise<Response>) {
 		for (const [k, v] of Object.entries((init?.headers ?? {}) as Record<string, string>)) {
 			h[k.toLowerCase()] = v;
 		}
-		calls.push({ url: String(input), headers: h });
+		calls.push({ url: String(input), headers: h, redirect: init?.redirect });
 		return make();
 	}) as typeof fetch;
 }
@@ -313,4 +313,45 @@ test('latest-week resource is labelled as the catalogue build week', () => {
 	assert.equal(typeof p.catalogue_weekdate, 'string');
 	assert.equal(p.latest_weekdate, undefined);
 	assert.match(p.note, /not the latest price data/);
+});
+
+// ── review round 1 ──
+
+test('upstream 429 is classified from headers; HTTP-date Retry-After honoured', async () => {
+	mockUpstream(() => new Response('x'.repeat(300 * 1024), { status: 429, headers: { 'Retry-After': '120' } }));
+	let r = await call('search_items', { query: 'beras' });
+	assert.equal(r.json.result.isError, true);
+	assert.match(r.json.result.content[0].text, /120 s/);
+	const at = new Date(Date.now() + 90_000).toUTCString();
+	mockUpstream(() => okJson({}, 429, { 'Retry-After': at }));
+	r = await call('search_items', { query: 'beras' });
+	const s = Number(/about (\d+) s/.exec(r.json.result.content[0].text)?.[1]);
+	assert.ok(s >= 85 && s <= 91, String(s));
+});
+
+test('with the key set, redirects are not followed (secret stays on origin)', async () => {
+	mockUpstream(() => new Response(null, { status: 302, headers: { Location: 'https://elsewhere.example/' } }));
+	const r = await call('search_items', { query: 'beras' }, { MCP_UPSTREAM_KEY: 'test-secret' });
+	assert.equal(calls[0].redirect, 'manual');
+	assert.equal(calls.length, 1);
+	assert.equal(r.json.result.isError, true);
+	mockUpstream(() => okJson({ status: 'ok' }));
+	await call('search_items', { query: 'beras' });
+	assert.equal(calls[0].redirect, undefined, 'no key → default redirect handling (unchanged)');
+});
+
+test('string length counts code points; a number is accepted for a string field', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	const q = '\u{20000}'.repeat(64); // 64 code points, 128 UTF-16 units
+	let r = await call('search_items', { query: q });
+	assert.equal(r.json.result.isError, undefined);
+	r = await call('price_history', { item_code: 1, scope: 'state', scope_value: 10 });
+	assert.equal(r.json.result.isError, undefined);
+	assert.match(calls[calls.length - 1].url, /scope_value=10/);
+});
+
+test('MCP-Protocol-Version on initialize is not rejected (negotiated in the body)', async () => {
+	const r = await post('initialize', { protocolVersion: '2025-11-25' }, {}, { 'mcp-protocol-version': '2025-11-25' });
+	assert.equal(r.resp.status, 200);
+	assert.equal(r.json.result.protocolVersion, '2025-06-18');
 });

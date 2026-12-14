@@ -45,7 +45,7 @@ The project follows [semver](https://semver.org).
   find_cheapest "item_code or category" check is now an \`isError\` result
   rather than \`-32602\`.
 - **Origin check:** a request with an unlisted \`Origin\` gets 403; no
-  \`Origin\` passes. **MCP-Protocol-Version:** an unsupported value gets 400.
+  \`Origin\` passes. **MCP-Protocol-Version:** an unsupported value gets 400 (not checked on \`initialize\`, which negotiates in the body).
   CORS now allows \`MCP-Protocol-Version\` and exposes \`Mcp-Session-Id\`.
 - **\`completion/complete\` limiter** is keyed on the caller hash instead of
   the client-chosen session id.

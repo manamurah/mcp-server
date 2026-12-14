@@ -75,9 +75,15 @@ async function readCapped(resp: Response, max: number): Promise<string | null> {
 	return new TextDecoder().decode(buf);
 }
 
+/** Retry-After as seconds: delta-seconds or an HTTP date; never shortened below what upstream asked (capped at 1 h). */
 function retryAfterSeconds(header: string | null): number {
-	const n = Number.parseInt(header ?? '', 10);
-	return Number.isFinite(n) && n > 0 ? Math.min(n, 300) : UNAVAILABLE_RETRY_S;
+	const h = (header ?? '').trim();
+	let n = /^\d+$/.test(h) ? Number(h) : NaN;
+	if (!Number.isFinite(n) && h) {
+		const at = Date.parse(h);
+		if (Number.isFinite(at)) n = Math.ceil((at - Date.now()) / 1000);
+	}
+	return Number.isFinite(n) && n > 0 ? Math.min(n, 3600) : UNAVAILABLE_RETRY_S;
 }
 
 function unavailable(detail: string): UpstreamResult {
@@ -131,6 +137,9 @@ export async function callUpstream(
 		if (caller) headers['x-mcp-caller'] = caller;
 	}
 	const init: RequestInit = { headers, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) };
+	// Never let the shared secret follow a redirect to another URL: with the
+	// key set, a 3xx is returned as-is and treated as unavailable below.
+	if (upstreamKey) init.redirect = 'manual';
 
 	if (POST_TOOLS.has(toolName)) {
 		init.method = 'POST';
@@ -151,7 +160,13 @@ export async function callUpstream(
 	try {
 		resp = await fetch(url, init);
 		if (meta) meta.backendStatus = resp.status;
-		body = await readCapped(resp, MAX_UPSTREAM_BYTES);
+		// Classify 429 / 3xx from headers alone; their bodies are not needed.
+		if (resp.status === 429 || (resp.status >= 300 && resp.status < 400)) {
+			await resp.body?.cancel().catch(() => {});
+			body = '';
+		} else {
+			body = await readCapped(resp, MAX_UPSTREAM_BYTES);
+		}
 	} catch (err) {
 		const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
 		console.error(`[upstream] ${toolName} ${timedOut ? 'timeout' : 'fetch failed'}`);
@@ -166,8 +181,12 @@ export async function callUpstream(
 	const logBody = () =>
 		console.error(`[upstream] ${toolName} ${resp.status}: ${body!.slice(0, LOG_BODY_CHARS)}`);
 
+	if (resp.status >= 300 && resp.status < 400) {
+		console.error(`[upstream] ${toolName} ${resp.status} redirect not followed`);
+		return unavailable(`upstream ${resp.status}`);
+	}
 	if (resp.status === 429) {
-		logBody();
+		console.error(`[upstream] ${toolName} 429`);
 		const s = retryAfterSeconds(resp.headers.get('retry-after'));
 		return {
 			ok: false,

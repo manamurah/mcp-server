@@ -1093,14 +1093,6 @@ export default {
 					headers: CORS_HEADERS,
 				});
 			}
-			const protoHeader = request.headers.get('mcp-protocol-version');
-			if (protoHeader !== null && !ACCEPTED_PROTOCOL_HEADERS.has(protoHeader)) {
-				return rpcErrorResponse(
-					400,
-					-32600,
-					`Unsupported MCP-Protocol-Version '${protoHeader.slice(0, 32)}'. Supported: ${[...ACCEPTED_PROTOCOL_HEADERS].join(', ')}.`
-				);
-			}
 			const userAgent = request.headers.get('user-agent');
 			let body: MCPRequest;
 			try {
@@ -1124,6 +1116,21 @@ export default {
 						},
 					},
 					400
+				);
+			}
+			// The header applies to requests AFTER initialize; on initialize the
+			// version is negotiated in the body (a client may send its own latest
+			// there), so only later requests are held to the accepted set.
+			const protoHeader = request.headers.get('mcp-protocol-version');
+			if (
+				protoHeader !== null &&
+				body?.method !== 'initialize' &&
+				!ACCEPTED_PROTOCOL_HEADERS.has(protoHeader)
+			) {
+				return rpcErrorResponse(
+					400,
+					-32600,
+					`Unsupported MCP-Protocol-Version '${protoHeader.slice(0, 32)}'. Supported: ${[...ACCEPTED_PROTOCOL_HEADERS].join(', ')}.`
 				);
 			}
 			const meta: CallMeta = {};

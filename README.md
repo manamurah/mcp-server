@@ -288,7 +288,7 @@ MANAMURAH_API_BASE = "https://staging.manamurah.com"
 - **HTTP checks:** a request with an `Origin` header must come from an
   allowed origin (manamurah.com, claude.ai, claude.com, chatgpt.com,
   localhost) or it gets 403; requests without `Origin` (server-side
-  clients) pass. An unsupported `MCP-Protocol-Version` header gets 400.
+  clients) pass. An unsupported `MCP-Protocol-Version` header gets 400 (except on `initialize`).
 
 ## Related
 
