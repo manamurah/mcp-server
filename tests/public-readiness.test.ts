@@ -607,13 +607,14 @@ test('README: tool counts and table match tools/list; no private links [US-7]', 
 	assert.ok(counts.length >= 3, `found ${counts.length} tool counts`);
 	for (const n of counts) assert.equal(n, names.length, 'README tool count');
 	for (const n of names) assert.match(readme, new RegExp('\\| `' + n + '`'), `README table lists ${n}`);
-	assert.doesNotMatch(readme, /gitlab\.com\/agagroup/, 'no private GitLab links');
+	assert.doesNotMatch(readme, /gitlab\.com\//, 'no GitLab links');
 	assert.doesNotMatch(readme, /CORS-open/, 'Origin allowlist, not CORS-open');
 	assert.doesNotMatch(readme, /2025-03-26/, 'not an advertised protocol version [X-C3]');
 	const upstreamSrc = readFileSync(new URL('../src/upstream.ts', import.meta.url), 'utf8');
 	assert.doesNotMatch(upstreamSrc, /src\/lib\//, 'no private site-repo paths [O-R7]');
-	// The repo is public: no private host, LAN address, home path or private
-	// GitLab link in shipped or documented files [O-R6].
+	// The repo is public: no private-range address, home path or GitLab link in
+	// shipped or documented files [O-R6]. The patterns are generic on purpose:
+	// a private name must not be spelled out here either.
 	const root = new URL('../', import.meta.url);
 	const files = ['CHANGELOG.md', 'README.md'];
 	for (const dir of ['src', 'scripts', 'docs']) {
@@ -625,7 +626,7 @@ test('README: tool counts and table match tools/list; no private links [US-7]', 
 	for (const f of files) {
 		assert.doesNotMatch(
 			readFileSync(new URL(f, root), 'utf8'),
-			/gitlab\.com\/agagroup|AGALLM|172\.20\.|\/Users\//,
+			/gitlab\.com\/|\b(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}\b|\/Users\/|\/home\/[a-z]/,
 			f
 		);
 	}
