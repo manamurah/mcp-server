@@ -42,6 +42,9 @@ and the `serverInfo.version` returned by the MCP `initialize` method.
   answer is recorded as `<other>` (or `notifications/<other>`), never as
   the caller's text, so a request cannot write free text into telemetry
   or pass as a refusal label.
+- **Rate-limit telemetry.** A limited `tools/call` records which limit
+  tripped (`rate_limited_caller`, `rate_limited_ip` or
+  `rate_limited_global`) instead of one `rate_limited` class.
 
 ### Added
 

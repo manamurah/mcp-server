@@ -1359,20 +1359,28 @@ export default {
 			let response: MCPResponse;
 			const isToolCall = body?.method === 'tools/call';
 			let tripped = 0; // retry hint in seconds; 0 = not limited
+			let trippedTier = ''; // which limiter tripped, for telemetry only
 			if (isToolCall) {
 				// Per-IP tier: the session id is client-chosen, so (ip|session)
 				// alone can be rotated. Keyed on a hash, never the raw IP; set
 				// well above one caller's share so a shared vendor egress IP
 				// (many connector users) is not throttled as one person.
 				const ipKey = `ip:${await callerHash(ipPart, '')}`;
-				if (!(await underLimit(env.TOOL_CALLER_RL, caller))) tripped = CALLER_RL_PERIOD_S;
-				else if (!(await underLimit(env.TOOL_IP_RL, ipKey))) tripped = IP_RL_PERIOD_S;
-				else if (!(await underLimit(env.TOOL_GLOBAL_RL, 'global'))) tripped = GLOBAL_RL_PERIOD_S;
+				if (!(await underLimit(env.TOOL_CALLER_RL, caller))) {
+					tripped = CALLER_RL_PERIOD_S;
+					trippedTier = 'caller';
+				} else if (!(await underLimit(env.TOOL_IP_RL, ipKey))) {
+					tripped = IP_RL_PERIOD_S;
+					trippedTier = 'ip';
+				} else if (!(await underLimit(env.TOOL_GLOBAL_RL, 'global'))) {
+					tripped = GLOBAL_RL_PERIOD_S;
+					trippedTier = 'global';
+				}
 			}
 			if (tripped) {
 				const toolName = (body.params as { name?: unknown } | undefined)?.name;
 				if (typeof toolName === 'string' && TOOL_BY_NAME.has(toolName)) meta.tool = toolName;
-				meta.toolError = 'rate_limited';
+				meta.toolError = `rate_limited_${trippedTier}`;
 				response = {
 					jsonrpc: '2.0',
 					id: body.id,

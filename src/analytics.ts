@@ -30,7 +30,9 @@
  *   blob4  err_class  '-' | 'parse' | 'method_not_found' | 'invalid_params' |
  *                     'internal' | 'rpc_error' | isError tool results (2.15.0):
  *                     'invalid_args' | 'upstream_unavailable' | 'upstream_429' |
- *                     'upstream_4xx' | 'rate_limited'
+ *                     'upstream_4xx' | 'rate_limited_caller' |
+ *                     'rate_limited_ip' | 'rate_limited_global' (2.15.1;
+ *                     'rate_limited' before)
  *   blob5  client     MCP clientInfo.name from initialize, else '-'
  *   blob6  client_ver MCP clientInfo.version from initialize, else '-'
  *   blob7  user_agent truncated to 128 chars, else '-'

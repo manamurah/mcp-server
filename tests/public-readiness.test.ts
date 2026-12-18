@@ -245,6 +245,24 @@ test('global limit trip → isError retry ~60 s', async () => {
 	assert.deepEqual(keys, ['global']);
 });
 
+test('a limiter trip records which tier tripped [O-R5]', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	const tiers: [Record<string, unknown>, string][] = [
+		[{ TOOL_CALLER_RL: fakeRl(false) }, 'rate_limited_caller'],
+		[{ TOOL_CALLER_RL: fakeRl(true), TOOL_IP_RL: fakeRl(false) }, 'rate_limited_ip'],
+		[{ TOOL_CALLER_RL: fakeRl(true), TOOL_IP_RL: fakeRl(true), TOOL_GLOBAL_RL: fakeRl(false) }, 'rate_limited_global'],
+	];
+	for (const [env, want] of tiers) {
+		const points: { blobs?: string[] }[] = [];
+		const WAE = { writeDataPoint: (p: { blobs?: string[] }) => points.push(p) };
+		const { json } = await call('search_items', { query: 'beras' }, { ...env, WAE });
+		assert.equal(json.result.isError, true, want);
+		assert.equal(points.length, 1, want);
+		assert.equal(points[0].blobs?.[3], want);
+	}
+	assert.equal(calls.length, 0);
+});
+
 test('limiters pass → upstream called; non-tool methods never hit the tool limiter', async () => {
 	mockUpstream(() => okJson({ status: 'ok' }));
 	const keys: string[] = [];
