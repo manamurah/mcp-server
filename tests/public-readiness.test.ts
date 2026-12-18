@@ -586,3 +586,13 @@ test('IPv6 callers are bucketed on their /64; IPv4-mapped maps like IPv4 [AW-2]'
 	const none = await keysFor('');
 	assert.match(none.ip, /^ip:[0-9a-f]{16}$/);
 });
+
+test('state hint says what the site matches: case-insensitive, otherwise as spelt', async () => {
+	const r = await post('tools/list');
+	const tools = r.json.result.tools as { name: string; inputSchema: { properties: Record<string, { description?: string }> } }[];
+	for (const name of ['find_cheapest', 'list_chains']) {
+		const d = tools.find((t) => t.name === name)?.inputSchema.properties.state?.description ?? '';
+		assert.ok(!/case-sensitive/i.test(d), `${name}: no "case-sensitive"`);
+		assert.match(d, /Letter case and outer spaces are ignored/, name);
+	}
+});

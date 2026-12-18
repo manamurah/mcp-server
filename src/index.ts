@@ -197,7 +197,7 @@ const SCOPES = [
 const MONTHS_WINDOW = [1, 3, 6, 12] as const;
 
 const STATES_HINT =
-	"Malaysian state or federal territory, e.g. 'Selangor', 'W.P. Kuala Lumpur', 'Pulau Pinang'. Case-sensitive.";
+	"Malaysian state or federal territory, e.g. 'Selangor', 'W.P. Kuala Lumpur', 'Pulau Pinang'. Letter case and outer spaces are ignored; otherwise spell it as shown ('W.P. Kuala Lumpur', not 'Kuala Lumpur' or 'negeri_sembilan').";
 
 // FAMA-specific enums. The catalogue is independent of KPDN/PriceCatcher —
 // items are FAMA's own 1..46 ids and three price levels are tracked daily
