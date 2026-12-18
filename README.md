@@ -18,9 +18,16 @@ data. No credentials needed anywhere in the stack.
 The server speaks streamable HTTP at `https://mcp.manamurah.com/mcp`.
 Pick the block for your client:
 
-### Claude Desktop
+### Claude (claude.ai, Claude Desktop, mobile)
 
-Add to `~/Library/Application Support/Claude/claude_desktop_config.json`
+**Customize → Connectors → + → Add custom connector**, name it
+`manamurah`, URL `https://mcp.manamurah.com/mcp`, no authentication.
+Claude connects from Anthropic's cloud, so the same connector then works
+on claude.ai, in Claude Desktop and in the mobile apps. Ask *"harga
+tembikai di Selangor?"* or *"what's the cheapest chicken in KL?"* and
+Claude will chain `search_items` → `find_cheapest` automatically.
+
+**Alternative (local config, Claude Desktop only):** add to `~/Library/Application Support/Claude/claude_desktop_config.json`
 on macOS (or `%APPDATA%\Claude\claude_desktop_config.json` on Windows):
 
 ```json
@@ -34,11 +41,9 @@ on macOS (or `%APPDATA%\Claude\claude_desktop_config.json` on Windows):
 }
 ```
 
-Claude Desktop only speaks stdio, so the [`mcp-remote`](https://www.npmjs.com/package/mcp-remote)
-shim is the bridge. Restart the app — you'll see the 15 tools under
-the 🔌 icon. Ask *"harga tembikai di Selangor?"* or *"what's the
-cheapest chicken in KL this week?"* and Claude will chain
-`search_items` → `find_cheapest` automatically.
+The local config file takes stdio servers, so the
+[`mcp-remote`](https://www.npmjs.com/package/mcp-remote) shim is the
+bridge. Restart the app and the 15 tools appear under the 🔌 icon.
 
 ### Claude Code (CLI)
 
@@ -111,7 +116,7 @@ curl -sS -X POST https://mcp.manamurah.com/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | jq '.result.tools[].name'
 ```
 
-You should see fourteen tool names — eleven KPDN PriceCatcher tools
+You should see 15 tool names — 12 KPDN PriceCatcher tools
 (weekly cadence) plus three FAMA Panduan Harga Harian tools (daily
 cadence, three price levels). The richer
 [self-describing manifest](https://mcp.manamurah.com/) (full input
@@ -132,15 +137,16 @@ published as weekly averages from the
 | Tool                | Purpose                                                    |
 | ------------------- | ---------------------------------------------------------- |
 | `search_items`      | Find items by name in Malay / English / Chinese / Tamil    |
-| `find_cheapest`     | Up to 10 cheapest premises for one item this week          |
+| `find_cheapest`     | Up to 10 cheapest premises in the latest published week    |
 | `price_history`     | Weekly price trend at national/state/district/chain/urban  |
 | `nearby_premises`   | Premises within a geographic radius of a coordinate        |
 | `compare_prices`    | One item's price across national + state + district + more |
 | `list_chains`       | Directory of retail chains + premise counts + coverage     |
-| `price_change`      | Delta between current week and 1 / 3 / 6 / 12 months ago   |
+| `price_change`      | Latest published week vs 1 / 3 / 6 / 12 months ago         |
 | `top_movers`        | Biggest weekly risers + fallers                            |
 | `category_trends`   | Per-category movement over a window                        |
 | `basket_watch`      | Total cost for a 1–20 item basket over time                |
+| `chain_mom_movers`  | Biggest month-over-month movers within a chain             |
 | `region_gap`        | Semenanjung vs Borneo top-N price gap, both directions     |
 
 ### FAMA daily prices (Panduan Harga Harian)
@@ -233,7 +239,6 @@ one upstream `/api/v2/mcp/<tool>` endpoint and passes the JSON
 response through.
 
 Keeping the shim thin means:
-- The ~400 lines here are almost all tool-description JSON.
 - Query/caching/index logic lives upstream where it's co-located
   with the data layer.
 - Updating a tool's behaviour rarely requires a Worker redeploy.
@@ -257,8 +262,7 @@ curl -sS -X POST http://127.0.0.1:8787/mcp \
 pnpm deploy
 ```
 
-To point at a staging copy of the upstream (useful when
-[manamurah_20240322](https://gitlab.com/agagroup/apps/manamurah_20240322)
+To point at a staging copy of the upstream (useful when manamurah.com
 ships new `/api/v2/mcp/*` endpoints), override the base URL in
 `wrangler.toml`:
 
@@ -269,8 +273,9 @@ MANAMURAH_API_BASE = "https://staging.manamurah.com"
 
 ## Protocol notes
 
-- **Transport:** HTTP POST at `/mcp`, JSON-RPC 2.0. CORS-open so
-  browser-based MCP clients work without a proxy.
+- **Transport:** HTTP POST at `/mcp`, JSON-RPC 2.0. Browser-based
+  clients are accepted only from the allowed origins listed under
+  *HTTP checks* below; server-side clients send no `Origin` and pass.
 - **Methods supported:** `initialize`, `tools/list`, `tools/call`,
   `prompts/list`, `prompts/get`, `resources/list`, `resources/read`,
   `resources/templates/list`, `completion/complete`, `ping`.
@@ -290,18 +295,27 @@ MANAMURAH_API_BASE = "https://staging.manamurah.com"
   localhost) or it gets 403; requests without `Origin` (server-side
   clients) pass. An unsupported `MCP-Protocol-Version` header gets 400 (except on `initialize`).
 
+## Troubleshooting
+
+| You see | Why | What to do |
+| ------- | --- | ---------- |
+| HTTP 403 `Origin not allowed` | A browser-based client on an origin not in the allowlist above | Use a server-side client (no `Origin` header), or ask for the origin to be added |
+| HTTP 400 `Unsupported MCP-Protocol-Version` | The client sent a protocol version this server does not speak | Use one of 2025-06-18, 2025-03-26 or 2024-11-05; the message lists them |
+| HTTP 405 | A GET or other non-POST request to `/mcp` | Send JSON-RPC as HTTP POST |
+| Tool result `Too many price lookups right now` | This server's `tools/call` limit was reached | Wait the number of seconds the message gives, then retry |
+| Tool result `manamurah.com is rate-limiting requests` | The price API behind this server is busy | Wait the number of seconds the message gives, then retry |
+| Tool result `temporarily unavailable` | The price API timed out or failed | Retry in about 30 s |
+| `no_data`, or `widened` with a `widen_note` | PriceCatcher samples only some items per shop each week | Widen the area or drop the chain filter; the note says how far the search widened |
+
+Support: admin@manamurah.com. Privacy: https://manamurah.com/privacy.
+Terms: https://manamurah.com/terms.
+
 ## Related
 
-- **[manamurah-mcp-2026](https://gitlab.com/agagroup/data/manamurah-mcp-2026)**
-  — Python stdio MCP server covering the same 15 tools. Use this
-  instead if you want a local-only MCP binary (no Cloudflare, no
-  Worker hop).
-- **[manamurah_20240322](https://gitlab.com/agagroup/apps/manamurah_20240322)**
-  — the SvelteKit site at manamurah.com. Hosts both the public
-  website and the `/api/v2/mcp/*` proxy endpoints this Worker calls.
-- **[manamurah-data-2026](https://gitlab.com/agagroup/data/manamurah-data-2026)**
-  — the Python ETL that populates the indices behind everything
-  else. Nightly pipeline, data.gov.my PriceCatcher source of truth.
+- **[manamurah.com](https://manamurah.com)** — the site whose
+  `/api/v2/mcp/*` endpoints this Worker calls.
+- **[data.gov.my PriceCatcher](https://data.gov.my)** — the public
+  government dataset behind the KPDN tools.
 
 ## License
 

@@ -11,6 +11,7 @@ import worker from '../src/index.ts';
 import { readResource, RESOURCES } from '../src/resources.ts';
 import { CHAINS, CATEGORIES } from '../src/generated/catalogue.ts';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 type Captured = { url: string; headers: Record<string, string>; redirect?: RequestRedirect };
 const realFetch = globalThis.fetch;
@@ -484,4 +485,34 @@ test('403 / 405 / 400 refusals each write one telemetry datapoint [US-6]', async
 	assert.equal(points.length, 3);
 	assert.equal(points[2].blobs?.[0], '<http_400_version>');
 	assert.equal(points[2].blobs?.[5], ('2025-11-25-' + 'x'.repeat(40)).slice(0, 32));
+});
+
+test('README: tool counts and table match tools/list; no private links [US-7]', async () => {
+	const { json } = await post('tools/list');
+	const names = (json.result.tools as any[]).map((t) => t.name as string);
+	const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+	const words: Record<string, number> = { eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16 };
+	const counts = [...readme.matchAll(/\b(\d+|eleven|twelve|thirteen|fourteen|fifteen|sixteen) (?:strongly-typed )?tool(?:s|\b| names)/gi)]
+		.map((m) => words[m[1].toLowerCase()] ?? Number(m[1]));
+	assert.ok(counts.length >= 3, `found ${counts.length} tool counts`);
+	for (const n of counts) assert.equal(n, names.length, 'README tool count');
+	for (const n of names) assert.match(readme, new RegExp('\\| `' + n + '`'), `README table lists ${n}`);
+	assert.doesNotMatch(readme, /gitlab\.com\/agagroup/, 'no private GitLab links');
+	assert.doesNotMatch(readme, /CORS-open/, 'Origin allowlist, not CORS-open');
+	assert.doesNotMatch(readme, /this week/i);
+	assert.match(readme, /Add custom connector/);
+	assert.match(readme, /## Troubleshooting/);
+});
+
+test('manifests carry documentation, privacy, terms and support URLs [US-7]', async () => {
+	const get = async (p: string) =>
+		(await (await worker.fetch(new Request(`https://mcp.manamurah.com${p}`), {} as never)).json()) as any;
+	const root = await get('/');
+	assert.equal(root.documentation, 'https://github.com/manamurah/mcp-server#readme');
+	const card = await get('/.well-known/mcp/server-card.json');
+	for (const o of [root, card._meta]) {
+		assert.equal(o.privacy, 'https://manamurah.com/privacy');
+		assert.equal(o.terms, 'https://manamurah.com/terms');
+		assert.equal(o.support, 'mailto:admin@manamurah.com');
+	}
 });

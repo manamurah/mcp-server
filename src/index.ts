@@ -1388,6 +1388,9 @@ export default {
 					data_source: 'https://data.gov.my PriceCatcher',
 					data_license: 'Open Data Licence (Malaysia)',
 					auth: 'none — public read-only',
+					privacy: 'https://manamurah.com/privacy',
+					terms: 'https://manamurah.com/terms',
+					support: 'mailto:admin@manamurah.com',
 					rate_limit: 'tools/call: 30 per 10 s per caller, 300 per 60 s per address, plus a global cap',
 					tool_count: TOOLS.length,
 					resource_count: RESOURCES.length,
@@ -1414,7 +1417,10 @@ export default {
 
 				// Discovery
 				homepage: 'https://manamurah.com',
-				documentation: 'https://mcp.manamurah.com/',
+				documentation: 'https://github.com/manamurah/mcp-server#readme',
+				privacy: 'https://manamurah.com/privacy',
+				terms: 'https://manamurah.com/terms',
+				support: 'mailto:admin@manamurah.com',
 				changelog: 'https://mcp.manamurah.com/changelog',
 				icon: 'https://manamurah.com/apple-touch-icon.png',
 
