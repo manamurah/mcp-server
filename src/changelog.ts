@@ -35,13 +35,26 @@ The project follows [semver](https://semver.org).
   caller key use an IPv6 address's /64 (IPv4 unchanged; IPv4-mapped IPv6
   counts as the IPv4), so one IPv6 host no longer gets a fresh bucket per
   address.
+- **State hint.** The \`state\` description no longer says "Case-sensitive":
+  manamurah.com matches a state name ignoring letter case and outer
+  spaces; other spellings find nothing.
+- **Descriptions match manamurah.com.** Every \`category\` parameter says
+  letter case is ignored (manamurah.com upper-cases it) and calls it an
+  item_category name, not a slug. Tools that return item prices say they
+  carry \`unit\`, the pack size the price is for. \`fama_top_movers\`
+  describes \`comparable\`: true when at least 5 states reported on both
+  dates, the rule manamurah.com uses before it quotes a national move
+  (replacing "or on a changed count").
 
 ### Added
 
 - **Refusal telemetry.** 403 (Origin), 405 (method) and 400
-  (MCP-Protocol-Version) refusals each write one \`manamurah_mcp\` datapoint:
-  the Origin's hostname only, or the rejected header clipped to 32
-  characters.
+  (MCP-Protocol-Version) refusals each write one \`manamurah_mcp\` datapoint
+  that holds only values from fixed lists: the Origin's class
+  (\`known-host\`, \`localhost\`, \`extension\`, \`null\`, \`invalid\`, \`other\`), or
+  the rejected MCP-Protocol-Version when it is a published revision, else a
+  class (\`newer-date\`, \`older-date\`, \`other-date\`, \`empty\`, \`invalid\`). No
+  user agent, Origin or header text is stored.
 - **Manifest links.** \`documentation\` points at the GitHub README; the root
   manifest and the server card \`_meta\` carry \`privacy\`, \`terms\` and
   \`support\`.
