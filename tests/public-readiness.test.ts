@@ -567,6 +567,18 @@ test('manifests carry documentation, privacy, terms and support URLs [US-7]', as
 		assert.equal(o.terms, 'https://manamurah.com/terms');
 		assert.equal(o.support, 'mailto:admin@manamurah.com');
 	}
+	// Rate limits are approximate and counted per Cloudflare location: never
+	// stated as exact caps, never "per IP" (IPv6 is keyed on the /64) [O-R1].
+	for (const [where, text] of [
+		['root.rate_limit', root.rate_limit],
+		['card._meta.rate_limit', card._meta.rate_limit],
+	] as [string, string][]) {
+		assert.match(text, /about/, where);
+		assert.match(text, /Cloudflare location/, where);
+		assert.doesNotMatch(text, /cap|per IP|Mcp-Session-Id/, where);
+	}
+	const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+	assert.doesNotMatch(readme, /global cap/, 'README: limits are approximate, not caps');
 });
 
 test('IPv6 callers are bucketed on their /64; IPv4-mapped maps like IPv4 [AW-2]', async () => {

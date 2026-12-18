@@ -66,6 +66,8 @@ The project follows [semver](https://semver.org).
   claude.ai / Claude Desktop / mobile custom-connector steps; the Origin
   allowlist instead of "CORS-open"; a Troubleshooting table; private links
   removed.
+- README, the root manifest and the server card describe the `tools/call`
+  limits as approximate and counted per Cloudflare location, not as caps.
 
 ## [2.15.0] — 2026-12-15
 

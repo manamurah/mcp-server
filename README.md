@@ -171,8 +171,10 @@ All tools require zero setup beyond the MCP config above. No API
 keys. Every tool is read-only (`readOnlyHint: true`). Prices are in
 RM (Malaysian ringgit); PriceCatcher figures are weekly averages
 published about one week after the week ends; FAMA figures are daily.
-`tools/call` is limited to 30 calls per 10 s per caller, 300 per minute
-per address (an IPv6 /64 counts as one address), plus a global cap; a limited call returns an `isError` result that says when to retry.
+`tools/call` is limited to about 30 calls per 10 s per caller and about
+300 per minute per address (an IPv6 /64 counts as one address), counted
+per Cloudflare location, plus an overall limit; limits are approximate. A
+limited call returns an `isError` result that says when to retry.
 
 ## Example conversation
 

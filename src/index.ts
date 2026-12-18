@@ -82,6 +82,16 @@ import { callUpstream, callerHash, ipBucket, toolError, type ToolResult } from '
 import { validateArgs } from './validate.js';
 import { CHAINS, CATEGORIES } from './generated/catalogue.js';
 
+/**
+ * How the manifests describe the tools/call limits. The rate-limit bindings
+ * are approximate and count per Cloudflare location, so the numbers are
+ * stated as "about", never as caps.
+ */
+const RATE_LIMIT_TEXT =
+	'tools/call: about 30 per 10 s per caller and about 300 per minute per address ' +
+	'(an IPv6 /64 counts as one address), counted per Cloudflare location, plus an ' +
+	'overall limit; limits are approximate';
+
 // ---------------------------------------------------------------------
 // Server identity — single source of truth for serverInfo.version,
 // the version field on GET /, and what registries display. Bump
@@ -1451,7 +1461,7 @@ export default {
 					privacy: 'https://manamurah.com/privacy',
 					terms: 'https://manamurah.com/terms',
 					support: 'mailto:admin@manamurah.com',
-					rate_limit: 'tools/call: 30 per 10 s per caller, 300 per 60 s per address, plus a global cap',
+					rate_limit: RATE_LIMIT_TEXT,
 					tool_count: TOOLS.length,
 					resource_count: RESOURCES.length,
 					prompt_count: PROMPTS.length,
@@ -1521,8 +1531,7 @@ export default {
 				upstream: baseUrl,
 
 				// Operational
-				rate_limit:
-					'tools/call: 30 per 10 s per caller (IP + Mcp-Session-Id), 300 per 60 s per IP, plus a global cap; a limited call returns isError with a retry hint',
+				rate_limit: `${RATE_LIMIT_TEXT}; a limited call returns isError with a retry hint`,
 				auth: 'none — public read-only',
 			});
 		}
