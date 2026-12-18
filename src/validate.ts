@@ -134,9 +134,10 @@ export function validateArgs(schema: ObjectSchema, raw: unknown): ValidateResult
 			};
 		}
 		if (v === null || v === undefined) continue;
-		// "" (or blanks) for an optional free-text field = absent; a required
-		// one is still checked below and fails. A blank number or enum is
-		// refused, so it never silently drops a filter.
+		// "" (or blanks) for an optional free-text field = absent. A required
+		// string is not treated as absent: it goes on to the checks below, so
+		// an empty one fails minLength, but a whitespace-only one passes it
+		// (minLength counts the spaces). A blank number or enum is refused, so it never silently drops a filter.
 		if (
 			typeof v === 'string' &&
 			v.trim() === '' &&

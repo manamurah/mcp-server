@@ -40,8 +40,8 @@ and the `serverInfo.version` returned by the MCP `initialize` method.
   (replacing "or on a changed count").
 - **Telemetry method labels.** A JSON-RPC method the server does not
   answer is recorded as `<other>` (or `notifications/<other>`), never as
-  the caller's text, so a request cannot write free text into telemetry
-  or pass as a refusal label.
+  the caller's text, so the method field never holds caller text and a
+  request cannot pass as a refusal label.
 - **Rate-limit telemetry.** A limited `tools/call` records which limit
   tripped (`rate_limited_caller`, `rate_limited_ip` or
   `rate_limited_global`) instead of one `rate_limited` class.

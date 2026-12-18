@@ -452,9 +452,12 @@ Expected: a non-empty list of `{state, district}` objects (~150-175), e.g. `{"st
 
 `catalogue.json` is untracked/regenerable by repo convention — commit only the SQL change:
 
+Set `DATA_REPO` to your checkout of the data repo first.
+
 ```bash
-git -C <data-repo> add scripts/export_catalogue.sql
-git -C <data-repo> commit -m "feat(catalogue): emit recent-active districts for MCP DISTRICTS embed"
+DATA_REPO="/path/to/your/data-repo"
+git -C "$DATA_REPO" add scripts/export_catalogue.sql
+git -C "$DATA_REPO" commit -m "feat(catalogue): emit recent-active districts for MCP DISTRICTS embed"
 ```
 
 ---

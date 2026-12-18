@@ -1059,8 +1059,8 @@ async function handleToolCall(
  * RPC method names that may be stored in telemetry as themselves: the
  * methods handleMCP answers plus the two notifications clients send.
  * Anything else is caller text and is stored as '<other>' (or
- * 'notifications/<other>'), so a caller can never write its own text
- * into telemetry or pass as one of the '<http_*>' refusal labels.
+ * 'notifications/<other>'), so the method field never holds caller text
+ * and a caller cannot pass as one of the '<http_*>' refusal labels.
  */
 const KNOWN_METHODS: ReadonlySet<string> = new Set([
 	'initialize',

@@ -9,8 +9,9 @@
  * implicitly on first write.
  *
  * Privacy: tool *arguments* and *response payloads* are never recorded.
- * Only the tool name, outcome, latency, coarse error class, the calling
- * client (from `initialize`), and the User-Agent are captured.
+ * Only the method label, tool name, outcome, latency, coarse error class,
+ * the calling client name and version (from `initialize`), the User-Agent,
+ * and the resolved resource, prompt and completion-ref names are captured.
  *
  * Schema (WAE SQL exposes blobs/doubles 1-indexed):
  *
