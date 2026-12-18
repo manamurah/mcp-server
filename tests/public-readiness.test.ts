@@ -458,3 +458,30 @@ test('enum values match loosely on case, - _ and spaces; empty optional strings 
 	assert.match(r.json.result.content[0].text, /find_cheapest requires either 'item_code'/);
 	assert.equal(calls.length, 3, 'none of the refused calls went upstream');
 });
+
+test('403 / 405 / 400 refusals each write one telemetry datapoint [US-6]', async () => {
+	const points: { blobs?: string[]; doubles?: number[] }[] = [];
+	const WAE = { writeDataPoint: (p: { blobs?: string[] }) => points.push(p) };
+	let r = await post('ping', undefined, { WAE }, { origin: 'https://evil.example:8443' });
+	assert.equal(r.resp.status, 403);
+	assert.equal(points.length, 1);
+	assert.equal(points[0].blobs?.[0], '<http_403_origin>');
+	assert.equal(points[0].blobs?.[2], 'error');
+	assert.equal(points[0].blobs?.[4], 'evil.example', 'hostname only, no scheme or port');
+	assert.ok(!JSON.stringify(points[0]).includes('https://evil.example'));
+
+	const get = await worker.fetch(
+		new Request('https://mcp.manamurah.com/mcp', { method: 'GET', headers: { 'user-agent': 'probe/1' } }),
+		{ WAE } as never
+	);
+	assert.equal(get.status, 405);
+	assert.equal(points.length, 2);
+	assert.equal(points[1].blobs?.[0], '<http_405>');
+	assert.equal(points[1].blobs?.[6], 'probe/1');
+
+	r = await post('tools/list', undefined, { WAE }, { 'mcp-protocol-version': '2025-11-25-' + 'x'.repeat(40) });
+	assert.equal(r.resp.status, 400);
+	assert.equal(points.length, 3);
+	assert.equal(points[2].blobs?.[0], '<http_400_version>');
+	assert.equal(points[2].blobs?.[5], ('2025-11-25-' + 'x'.repeat(40)).slice(0, 32));
+});

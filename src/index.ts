@@ -74,7 +74,7 @@ interface MCPResponse {
 }
 
 import { CHANGELOG_MARKDOWN } from './changelog.js';
-import { recordMcp, type CallMeta } from './analytics.js';
+import { recordMcp, type CallMeta, type McpTelemetryPoint } from './analytics.js';
 import { RESOURCES, listResources, readResource } from './resources.js';
 import { PROMPTS, listPrompts, getPrompt, resolveCompleter } from './prompts.js';
 import type { CompletionRef, CompletionContext } from './mcp-types.js';
@@ -1086,6 +1086,16 @@ const ALLOWED_ORIGIN_HOSTS: ReadonlySet<string> = new Set([
 ]);
 const LOCAL_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+/** Telemetry label for a refused Origin: the hostname only, never the full header. */
+function originHost(origin: string | null): string {
+	if (origin === null) return '-';
+	try {
+		return new URL(origin).hostname || '<none>';
+	} catch {
+		return origin === 'null' ? 'null' : '<unparsed>';
+	}
+}
+
 function isAllowedOrigin(origin: string | null): boolean {
 	if (origin === null) return true;
 	let u: URL;
@@ -1126,16 +1136,23 @@ export default {
 
 		// MCP JSON-RPC endpoint
 		if (path === '/mcp' || path === '/mcp/') {
-			if (!isAllowedOrigin(request.headers.get('origin'))) {
+			const userAgent = request.headers.get('user-agent');
+			// Refusals below are recorded so a legitimate client locked out by
+			// these checks shows up in manamurah_mcp (the Worker has no logs).
+			const refused = (method: string, extra: Partial<McpTelemetryPoint> = {}) =>
+				recordMcp(env.WAE, { method, ok: false, errorCode: -32600, userAgent, latencyMs: 0, ...extra });
+			const origin = request.headers.get('origin');
+			if (!isAllowedOrigin(origin)) {
+				refused('<http_403_origin>', { clientName: originHost(origin) });
 				return rpcErrorResponse(403, -32600, 'Origin not allowed');
 			}
 			if (request.method !== 'POST') {
+				refused('<http_405>');
 				return new Response('Method not allowed', {
 					status: 405,
 					headers: CORS_HEADERS,
 				});
 			}
-			const userAgent = request.headers.get('user-agent');
 			let body: MCPRequest;
 			try {
 				body = (await request.json()) as MCPRequest;
@@ -1169,6 +1186,7 @@ export default {
 				body?.method !== 'initialize' &&
 				!ACCEPTED_PROTOCOL_HEADERS.has(protoHeader)
 			) {
+				refused('<http_400_version>', { clientVersion: protoHeader.slice(0, 32) });
 				return rpcErrorResponse(
 					400,
 					-32600,

@@ -16,7 +16,10 @@
  *
  *   index1            tool name (tools/call) or method otherwise  [GROUP BY key]
  *   blob1  method     'initialize' | 'tools/list' | 'tools/call' | 'ping' |
- *                     'prompts/list' | 'resources/list' | '<parse_error>' | other
+ *                     'prompts/list' | 'resources/list' | '<parse_error>' |
+ *                     HTTP refusals (2.15.1): '<http_403_origin>' (blob5 = the
+ *                     Origin's hostname) | '<http_405>' | '<http_400_version>'
+ *                     (blob6 = the rejected MCP-Protocol-Version, 32 chars) | other
  *   blob2  tool       tool name for tools/call, else '-'
  *   blob3  outcome    'ok' | 'error'
  *   blob4  err_class  '-' | 'parse' | 'method_not_found' | 'invalid_params' |
