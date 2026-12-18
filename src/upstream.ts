@@ -39,7 +39,7 @@ export type UpstreamResult =
  * The address part of every rate-limit key. IPv4 whole; IPv6 on its /64
  * prefix, because one IPv6 host (any VPS) usually holds a whole /64 and
  * keying on the full address would hand it 2^64 buckets. IPv4-mapped IPv6
- * maps to the IPv4. Ported from manamurah.com src/lib/server/ask/rateLimit.js.
+ * maps to the IPv4. Ported from the site's own rate limiter.
  */
 export function ipBucket(ip: string | null | undefined): string {
 	const s = String(ip ?? '').trim();

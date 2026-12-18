@@ -592,6 +592,8 @@ test('README: tool counts and table match tools/list; no private links [US-7]', 
 	assert.doesNotMatch(readme, /gitlab\.com\/agagroup/, 'no private GitLab links');
 	assert.doesNotMatch(readme, /CORS-open/, 'Origin allowlist, not CORS-open');
 	assert.doesNotMatch(readme, /2025-03-26/, 'not an advertised protocol version [X-C3]');
+	const upstreamSrc = readFileSync(new URL('../src/upstream.ts', import.meta.url), 'utf8');
+	assert.doesNotMatch(upstreamSrc, /src\/lib\//, 'no private site-repo paths [O-R7]');
 	assert.doesNotMatch(readme, /this week/i);
 	assert.match(readme, /Add custom connector/);
 	assert.match(readme, /## Troubleshooting/);
