@@ -8,7 +8,8 @@
  * Cross-repo contract with manamurah.com (hooks.server.js, /api/v2/mcp/* only):
  *   x-mcp-upstream-key: <MCP_UPSTREAM_KEY>   shared secret, same value on both Workers
  *   x-mcp-caller:       <16 hex>             first 16 hex chars of
- *                                            SHA-256("<cf-connecting-ip>|<Mcp-Session-Id>")
+ *                                            SHA-256("<ipBucket(cf-connecting-ip)>|<Mcp-Session-Id>")
+ *                                            (IPv4 whole, IPv6 its /64; opaque to the site)
  * Both headers are sent ONLY when MCP_UPSTREAM_KEY is set, so the change is
  * inert until the secret exists on both sides. The raw IP never leaves this
  * Worker.
@@ -34,7 +35,45 @@ export type UpstreamResult =
 	| { ok: true; data: unknown }
 	| { ok: false; text: string; errorClass: string };
 
-/** Opaque per-caller key: first 16 hex chars of SHA-256(ip|sessionId). */
+/**
+ * The address part of every rate-limit key. IPv4 whole; IPv6 on its /64
+ * prefix, because one IPv6 host (any VPS) usually holds a whole /64 and
+ * keying on the full address would hand it 2^64 buckets. IPv4-mapped IPv6
+ * maps to the IPv4. Ported from manamurah.com src/lib/server/ask/rateLimit.js.
+ */
+export function ipBucket(ip: string | null | undefined): string {
+	const s = String(ip ?? '').trim();
+	if (!s) return 'unknown'; // one shared bucket, never a fresh one per request
+	if (!s.includes(':')) return s;
+	const g = expandIpv6(s);
+	if (!g) return s;
+	if (g.slice(0, 5).every((x) => x === '0000') && g[5] === 'ffff') {
+		const n = (parseInt(g[6], 16) << 16) | parseInt(g[7], 16);
+		return [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.');
+	}
+	return `${g.slice(0, 4).join(':')}::/64`;
+}
+
+/** Eight 4-hex groups, or null when not parseable. */
+function expandIpv6(addr: string): string[] | null {
+	let a = addr.toLowerCase().split('%')[0];
+	const v4 = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(a); // ::ffff:1.2.3.4 tail
+	if (v4) {
+		const [w, x, y, z] = v4.slice(1).map(Number);
+		a = a.slice(0, v4.index) + `${((w << 8) | x).toString(16)}:${((y << 8) | z).toString(16)}`;
+	}
+	const halves = a.split('::');
+	if (halves.length > 2) return null;
+	const head = halves[0] ? halves[0].split(':') : [];
+	const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+	const fill = halves.length === 2 ? 8 - head.length - tail.length : 0;
+	if (fill < 0) return null;
+	const groups = [...head, ...Array<string>(fill).fill('0'), ...tail];
+	if (groups.length !== 8 || !groups.every((x) => /^[0-9a-f]{1,4}$/.test(x))) return null;
+	return groups.map((x) => x.padStart(4, '0'));
+}
+
+/** Opaque per-caller key: first 16 hex chars of SHA-256(ip|sessionId); pass ipBucket(ip). */
 export async function callerHash(ip: string, sessionId: string): Promise<string> {
 	const digest = await crypto.subtle.digest(
 		'SHA-256',

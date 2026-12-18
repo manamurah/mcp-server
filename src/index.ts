@@ -78,7 +78,7 @@ import { recordMcp, type CallMeta, type McpTelemetryPoint } from './analytics.js
 import { RESOURCES, listResources, readResource } from './resources.js';
 import { PROMPTS, listPrompts, getPrompt, resolveCompleter } from './prompts.js';
 import type { CompletionRef, CompletionContext } from './mcp-types.js';
-import { callUpstream, callerHash, toolError, type ToolResult } from './upstream.js';
+import { callUpstream, callerHash, ipBucket, toolError, type ToolResult } from './upstream.js';
 import { validateArgs } from './validate.js';
 import { CHAINS, CATEGORIES } from './generated/catalogue.js';
 
@@ -1215,13 +1215,12 @@ export default {
 				return new Response(null, { status: 202, headers: CORS_HEADERS });
 			}
 
-			// Opaque caller key: SHA-256 of the edge IP + Mcp-Session-Id (first
-			// 16 hex). Keys the limiters below and is sent upstream as
-			// x-mcp-caller (contract in upstream.ts). The raw IP never leaves.
-			const caller = await callerHash(
-				request.headers.get('cf-connecting-ip') ?? '',
-				request.headers.get('mcp-session-id') ?? ''
-			);
+			// Opaque caller key: SHA-256 of the edge IP's bucket (IPv4 whole,
+			// IPv6 /64) + Mcp-Session-Id (first 16 hex). Keys the limiters below
+			// and is sent upstream as x-mcp-caller (contract in upstream.ts).
+			// The raw IP never leaves.
+			const ipPart = ipBucket(request.headers.get('cf-connecting-ip'));
+			const caller = await callerHash(ipPart, request.headers.get('mcp-session-id') ?? '');
 
 			// Rate-limit completion/complete (highest-volume, in-memory method —
 			// the upstream limit never sees it). Native CF binding, keyed on the
@@ -1266,7 +1265,7 @@ export default {
 				// alone can be rotated. Keyed on a hash, never the raw IP; set
 				// well above one caller's share so a shared vendor egress IP
 				// (many connector users) is not throttled as one person.
-				const ipKey = `ip:${await callerHash(request.headers.get('cf-connecting-ip') ?? '', '')}`;
+				const ipKey = `ip:${await callerHash(ipPart, '')}`;
 				if (!(await underLimit(env.TOOL_CALLER_RL, caller))) tripped = CALLER_RL_PERIOD_S;
 				else if (!(await underLimit(env.TOOL_IP_RL, ipKey))) tripped = IP_RL_PERIOD_S;
 				else if (!(await underLimit(env.TOOL_GLOBAL_RL, 'global'))) tripped = GLOBAL_RL_PERIOD_S;

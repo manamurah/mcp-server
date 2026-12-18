@@ -172,7 +172,7 @@ keys. Every tool is read-only (`readOnlyHint: true`). Prices are in
 RM (Malaysian ringgit); PriceCatcher figures are weekly averages
 published about one week after the week ends; FAMA figures are daily.
 `tools/call` is limited to 30 calls per 10 s per caller, 300 per minute
-per address, plus a global cap; a limited call returns an `isError` result that says when to retry.
+per address (an IPv6 /64 counts as one address), plus a global cap; a limited call returns an `isError` result that says when to retry.
 
 ## Example conversation
 

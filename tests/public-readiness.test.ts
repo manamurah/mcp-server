@@ -516,3 +516,29 @@ test('manifests carry documentation, privacy, terms and support URLs [US-7]', as
 		assert.equal(o.support, 'mailto:admin@manamurah.com');
 	}
 });
+
+test('IPv6 callers are bucketed on their /64; IPv4-mapped maps like IPv4 [AW-2]', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	const keysFor = async (ip: string, session = 's1') => {
+		const ipKeys: string[] = [];
+		const callerKeys: string[] = [];
+		await call('search_items', { query: 'beras' }, {
+			TOOL_CALLER_RL: fakeRl(true, callerKeys),
+			TOOL_IP_RL: fakeRl(true, ipKeys),
+		}, { 'cf-connecting-ip': ip, 'mcp-session-id': session });
+		return { ip: ipKeys[0], caller: callerKeys[0] };
+	};
+	const a = await keysFor('2001:db8:1:2::1');
+	const b = await keysFor('2001:db8:1:2:ffff::9');
+	const c = await keysFor('2001:db8:1:3::1');
+	assert.match(a.ip, /^ip:[0-9a-f]{16}$/);
+	assert.equal(a.ip, b.ip, 'same /64 → same IP bucket');
+	assert.equal(a.caller, b.caller, 'same /64 + same session → same caller bucket');
+	assert.notEqual(a.ip, c.ip, 'different /64 → different IP bucket');
+	const v4 = await keysFor('192.0.2.10');
+	const mapped = await keysFor('::ffff:192.0.2.10');
+	assert.equal(mapped.ip, v4.ip, 'IPv4-mapped IPv6 → the IPv4 bucket');
+	assert.equal(mapped.caller, v4.caller);
+	const none = await keysFor('');
+	assert.match(none.ip, /^ip:[0-9a-f]{16}$/);
+});
