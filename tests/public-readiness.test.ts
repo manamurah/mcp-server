@@ -8,7 +8,8 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.ts';
-import { readResource } from '../src/resources.ts';
+import { readResource, RESOURCES } from '../src/resources.ts';
+import { CHAINS, CATEGORIES } from '../src/generated/catalogue.ts';
 import { createHash } from 'node:crypto';
 
 type Captured = { url: string; headers: Record<string, string>; redirect?: RequestRedirect };
@@ -391,4 +392,46 @@ test('Retry-After 0 → about 1 s (not the 30 s fallback)', async () => {
 	mockUpstream(() => okJson({}, 429, { 'Retry-After': '0' }));
 	const r = await call('search_items', { query: 'beras' });
 	assert.match(r.json.result.content[0].text, /about 1 s/);
+});
+
+// ── re-review 2026-12-18 ──
+
+test('chain and category examples in tool descriptions exist in the catalogue [US-1]', async () => {
+	const { json } = await post('tools/list');
+	const chains = new Set(CHAINS.map((c) => c.chain));
+	const cats = new Set(CATEGORIES.map((c) => c.category));
+	let seen = 0;
+	for (const t of json.result.tools as any[]) {
+		for (const [prop, set] of [['chain', chains], ['category', cats]] as const) {
+			const d: string = t.inputSchema.properties[prop]?.description ?? '';
+			for (const m of d.matchAll(/'([A-Z0-9][A-Z0-9 '\-\/()]*?)'(?=[,.)\s]|$)/g)) {
+				seen++;
+				assert.ok(set.has(m[1]), `${t.name}.${prop} example '${m[1]}' is not in the catalogue`);
+			}
+		}
+	}
+	assert.ok(seen >= 8, `extracted ${seen} examples`);
+	const { json: list } = await post('tools/list');
+	const nearby = (list.result.tools as any[]).find((t) => t.name === 'nearby_premises');
+	assert.doesNotMatch(nearby.description, /find_cheapest for price checks/);
+	const items = RESOURCES.find((r) => r.name === 'items');
+	assert.doesNotMatch(items?.description ?? '', /fuzzy/i);
+});
+
+test('chain, chain scope_value and category are canonicalised on a unique match [US-1]', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	const sent = (i: number, k: string) => new URL(calls[i].url).searchParams.get(k);
+	await call('find_cheapest', { item_code: 1, chain: "Lotus's" });
+	assert.equal(sent(0, 'chain'), 'LOTUS');
+	await call('chain_mom_movers', { chain: 'Mydin', category: 'bahan laut' });
+	assert.equal(sent(1, 'chain'), 'MYDIN');
+	assert.equal(sent(1, 'category'), 'BAHAN LAUT');
+	await call('price_history', { item_code: 1, scope: 'chain', scope_value: 'aeon' });
+	assert.equal(sent(2, 'scope_value'), 'AEON');
+	await call('price_history', { item_code: 1, scope: 'state', scope_value: 'selangor' });
+	assert.equal(sent(3, 'scope_value'), 'selangor', 'non-chain scope_value untouched');
+	await call('nearby_premises', { latitude: 3.1, longitude: 101.6, chain: 'Kedai Baru Tiada' });
+	assert.equal(sent(4, 'chain'), 'Kedai Baru Tiada', 'unknown chain passes through unchanged');
+	await call('search_items', { query: 'ikan', category: 'IKAN DARAT' });
+	assert.equal(sent(5, 'category'), 'IKAN DARAT');
 });

@@ -80,6 +80,7 @@ import { PROMPTS, listPrompts, getPrompt, resolveCompleter } from './prompts.js'
 import type { CompletionRef, CompletionContext } from './mcp-types.js';
 import { callUpstream, callerHash, toolError, type ToolResult } from './upstream.js';
 import { validateArgs } from './validate.js';
+import { CHAINS, CATEGORIES } from './generated/catalogue.js';
 
 // ---------------------------------------------------------------------
 // Server identity — single source of truth for serverInfo.version,
@@ -206,7 +207,7 @@ const TOOL_DEFS: ToolDef[] = [
 					type: 'string',
 					maxLength: 64,
 					description:
-						"Optional item_category filter. Examples: 'BUAH-BUAHAN' (fruits), 'SAYUR-SAYURAN' (vegetables), 'DAGING' (meat), 'IKAN-IKAN' (fish). Case-sensitive.",
+						"Optional item_category filter. Examples: 'BUAH-BUAHAN' (fruits), 'SAYUR-SAYURAN' (vegetables), 'DAGING' (meat), 'BAHAN LAUT' (seafood). Matched case-insensitively against the category list.",
 				},
 			},
 			required: ['query'],
@@ -254,7 +255,7 @@ const TOOL_DEFS: ToolDef[] = [
 				chain: {
 					type: 'string',
 					maxLength: 64,
-					description: "Exact chain name — e.g. 'AEON', 'MYDIN', 'LOTUS'S'.",
+					description: "Chain name — e.g. 'AEON', 'MYDIN', 'LOTUS'. Matched case-insensitively against the chain list.",
 				},
 				chain_type: {
 					type: 'string',
@@ -305,7 +306,7 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'nearby_premises',
 		description:
-			"Find premises within a geographic radius of a coordinate. Up to 25 premises sorted by distance. Use when the user gives a location or asks 'shops near me'. Chain with find_cheapest for price checks at specific premises.",
+			"Find premises within a geographic radius of a coordinate. Up to 25 premises sorted by distance. Use when the user gives a location or asks 'shops near me'.",
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -478,7 +479,7 @@ const TOOL_DEFS: ToolDef[] = [
 					type: 'string',
 					maxLength: 64,
 					description:
-						"Restrict to one chain — e.g. 'AEON', 'MYDIN', 'LOTUS'S'. Omit to rank movers across all chains; each row then carries its own chain field.",
+						"Restrict to one chain — e.g. 'AEON', 'MYDIN', 'LOTUS'. Omit to rank movers across all chains; each row then carries its own chain field.",
 				},
 				chain_type: {
 					type: 'string',
@@ -513,7 +514,7 @@ const TOOL_DEFS: ToolDef[] = [
 					type: 'string',
 					maxLength: 64,
 					description:
-						"Optional item_category filter. Examples: 'BUAH-BUAHAN', 'SAYUR-SAYURAN', 'DAGING', 'IKAN-IKAN'. Case-sensitive.",
+						"Optional item_category filter. Examples: 'BUAH-BUAHAN', 'SAYUR-SAYURAN', 'DAGING', 'BAHAN LAUT'. Matched case-insensitively against the category list.",
 				},
 				period: {
 					type: 'string',
@@ -734,6 +735,39 @@ const TOOLS: MCPTool[] = TOOL_DEFS.map((t) => ({
 const TOOL_BY_NAME: Map<string, MCPTool> = new Map(TOOLS.map((t) => [t.name, t]));
 
 // ---------------------------------------------------------------------
+// Chain / category canonicalisation. Upstream matches these exactly, so
+// "Lotus's" or "bahan laut" would silently return nothing. Compare on a
+// loose key (upper case, a trailing 'S and apostrophes and spaces removed)
+// and substitute only on a UNIQUE catalogue match; anything else passes
+// through unchanged, so a name missing from the bundled catalogue (built
+// 2026-05-23) is never refused.
+// ---------------------------------------------------------------------
+
+function nameKey(s: string): string {
+	return s.toUpperCase().trim().replace(/['’`]S\b/g, '').replace(/['’`\s]+/g, '');
+}
+
+function nameIndex(names: readonly string[]): { exact: Set<string>; byKey: Map<string, Set<string>> } {
+	const byKey = new Map<string, Set<string>>();
+	for (const n of names) {
+		const k = nameKey(n);
+		const set = byKey.get(k) ?? new Set<string>();
+		set.add(n);
+		byKey.set(k, set);
+	}
+	return { exact: new Set(names), byKey };
+}
+
+const CHAIN_NAMES = nameIndex(CHAINS.map((c) => c.chain));
+const CATEGORY_NAMES = nameIndex(CATEGORIES.map((c) => c.category));
+
+function canonicalName(value: unknown, names: ReturnType<typeof nameIndex>): unknown {
+	if (typeof value !== 'string' || names.exact.has(value)) return value;
+	const hits = names.byKey.get(nameKey(value));
+	return hits && hits.size === 1 ? [...hits][0] : value;
+}
+
+// ---------------------------------------------------------------------
 // MCP handlers
 // ---------------------------------------------------------------------
 
@@ -935,6 +969,11 @@ async function handleToolCall(
 		return toolResult(request, toolError(`Invalid arguments for ${tool.name}: ${checked.message}`));
 	}
 	const args = checked.args;
+	if ('chain' in args) args.chain = canonicalName(args.chain, CHAIN_NAMES);
+	if (args.scope === 'chain' && 'scope_value' in args) {
+		args.scope_value = canonicalName(args.scope_value, CHAIN_NAMES);
+	}
+	if ('category' in args) args.category = canonicalName(args.category, CATEGORY_NAMES);
 
 	// find_cheapest anchors on EITHER item_code OR category. This used to be a
 	// top-level `anyOf` in the input_schema, but that shape 400s the Anthropic
