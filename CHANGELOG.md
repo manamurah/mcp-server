@@ -6,6 +6,45 @@ policy lives at `GET https://mcp.manamurah.com/` under the `versioning`
 key — keep this file in sync with the `current` version reported there
 and the `serverInfo.version` returned by the MCP `initialize` method.
 
+## [2.15.1] — 2026-12-18
+
+### Fixed
+
+- **Chain and category names.** Tool descriptions now give only examples
+  that exist in the data (`LOTUS`, `BAHAN LAUT`; not `LOTUS'S` or
+  `IKAN-IKAN`). `chain`, `scope_value` when `scope='chain'`, and
+  `category` are matched against the bundled catalogue ignoring case,
+  apostrophes, a trailing 's and spaces, and replaced by the catalogue
+  name on a unique match ("Lotus's" → `LOTUS`, "bahan laut" →
+  `BAHAN LAUT`). Names not in the catalogue pass through unchanged.
+  Removed two untrue lines (nearby_premises "chain with find_cheapest for
+  specific premises"; "fuzzy search" on the items resource).
+- **Enum values** that differ from exactly one allowed value only in case,
+  `-`, `_` or spaces are accepted as that value (`wet-market` →
+  `WET_MARKET`, `runcit` → `RUNCIT`, `kedai_runcit` → `kedai-runcit`).
+  An empty optional argument counts as absent.
+- **IPv6 rate-limit keys.** The per-address `tools/call` limit and the
+  caller key use an IPv6 address's /64 (IPv4 unchanged; IPv4-mapped IPv6
+  counts as the IPv4), so one IPv6 host no longer gets a fresh bucket per
+  address.
+
+### Added
+
+- **Refusal telemetry.** 403 (Origin), 405 (method) and 400
+  (MCP-Protocol-Version) refusals each write one `manamurah_mcp` datapoint:
+  the Origin's hostname only, or the rejected header clipped to 32
+  characters.
+- **Manifest links.** `documentation` points at the GitHub README; the root
+  manifest and the server card `_meta` carry `privacy`, `terms` and
+  `support`.
+
+### Docs
+
+- README: 15 tools (12 KPDN + 3 FAMA) with `chain_mom_movers` listed;
+  claude.ai / Claude Desktop / mobile custom-connector steps; the Origin
+  allowlist instead of "CORS-open"; a Troubleshooting table; private links
+  removed.
+
 ## [2.15.0] — 2026-12-15
 
 ### Added

@@ -301,7 +301,7 @@ test('CORS preflight allows MCP-Protocol-Version and exposes Mcp-Session-Id', as
 test('initialize issues an Mcp-Session-Id; other methods do not', async () => {
 	const init = await post('initialize', { protocolVersion: '2025-06-18' });
 	assert.match(init.resp.headers.get('mcp-session-id') ?? '', /^[0-9a-f-]{36}$/);
-	assert.equal(init.json.result.serverInfo.version, '2.15.0');
+	assert.equal(init.json.result.serverInfo.version, '2.15.1');
 	const ping = await post('ping');
 	assert.equal(ping.resp.headers.get('mcp-session-id'), null);
 });
