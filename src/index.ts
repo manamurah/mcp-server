@@ -102,6 +102,30 @@ const ACCEPTED_PROTOCOL_HEADERS: ReadonlySet<string> = new Set([
 	'2025-03-26',
 ]);
 
+// Published MCP protocol revisions (spec dates). A refused MCP-Protocol-Version
+// reaches telemetry only as one of these, or as a class (protocolClass).
+const KNOWN_PROTOCOL_REVISIONS: readonly string[] = [
+	'2024-11-05',
+	'2025-03-26',
+	'2025-06-18',
+	'2025-11-25',
+	'2026-07-28',
+];
+
+/**
+ * Telemetry value for a refused MCP-Protocol-Version: the value itself when it
+ * is a known revision, else a class from a fixed list (newer-date, older-date,
+ * other-date, empty, invalid). Caller text never reaches telemetry.
+ */
+function protocolClass(header: string): string {
+	if (KNOWN_PROTOCOL_REVISIONS.includes(header)) return header;
+	if (header.trim() === '') return 'empty';
+	if (!/^\d{4}-\d{2}-\d{2}$/.test(header)) return 'invalid';
+	if (header > KNOWN_PROTOCOL_REVISIONS[KNOWN_PROTOCOL_REVISIONS.length - 1]) return 'newer-date';
+	if (header < KNOWN_PROTOCOL_REVISIONS[0]) return 'older-date';
+	return 'other-date';
+}
+
 function negotiateProtocol(requested: unknown): string {
 	return typeof requested === 'string' &&
 		(SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requested)
@@ -1086,14 +1110,33 @@ const ALLOWED_ORIGIN_HOSTS: ReadonlySet<string> = new Set([
 ]);
 const LOCAL_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-/** Telemetry label for a refused Origin: the hostname only, never the full header. */
-function originHost(origin: string | null): string {
-	if (origin === null) return '-';
+/**
+ * Telemetry class for a refused Origin, from a fixed list; the header itself
+ * never reaches telemetry.
+ *   known-host  an allowlisted host or a subdomain of one (wrong scheme, or a
+ *               subdomain not on the list)
+ *   localhost   a local host on a scheme other than http(s)
+ *   extension   a browser extension origin (chrome-extension:, moz-extension:, ...)
+ *   null        the opaque origin "null" (sandboxed frame, file:)
+ *   invalid     not a parseable origin
+ *   other       anything else
+ */
+type OriginClass = 'known-host' | 'localhost' | 'extension' | 'null' | 'invalid' | 'other';
+
+function originClass(origin: string): OriginClass {
+	if (origin === 'null') return 'null';
+	let u: URL;
 	try {
-		return new URL(origin).hostname || '<none>';
+		u = new URL(origin);
 	} catch {
-		return origin === 'null' ? 'null' : '<unparsed>';
+		return 'invalid';
 	}
+	if (u.protocol.endsWith('-extension:')) return 'extension';
+	if (LOCAL_HOSTS.has(u.hostname)) return 'localhost';
+	for (const h of ALLOWED_ORIGIN_HOSTS) {
+		if (u.hostname === h || u.hostname.endsWith(`.${h}`)) return 'known-host';
+	}
+	return 'other';
 }
 
 function isAllowedOrigin(origin: string | null): boolean {
@@ -1139,11 +1182,13 @@ export default {
 			const userAgent = request.headers.get('user-agent');
 			// Refusals below are recorded so a legitimate client locked out by
 			// these checks shows up in manamurah_mcp (the Worker has no logs).
+			// Only values from fixed lists are stored: no user agent, Origin or
+			// header text.
 			const refused = (method: string, extra: Partial<McpTelemetryPoint> = {}) =>
-				recordMcp(env.WAE, { method, ok: false, errorCode: -32600, userAgent, latencyMs: 0, ...extra });
+				recordMcp(env.WAE, { method, ok: false, errorCode: -32600, latencyMs: 0, ...extra });
 			const origin = request.headers.get('origin');
 			if (!isAllowedOrigin(origin)) {
-				refused('<http_403_origin>', { clientName: originHost(origin) });
+				refused('<http_403_origin>', { clientName: originClass(origin ?? '') });
 				return rpcErrorResponse(403, -32600, 'Origin not allowed');
 			}
 			if (request.method !== 'POST') {
@@ -1186,7 +1231,7 @@ export default {
 				body?.method !== 'initialize' &&
 				!ACCEPTED_PROTOCOL_HEADERS.has(protoHeader)
 			) {
-				refused('<http_400_version>', { clientVersion: protoHeader.slice(0, 32) });
+				refused('<http_400_version>', { clientVersion: protocolClass(protoHeader) });
 				return rpcErrorResponse(
 					400,
 					-32600,

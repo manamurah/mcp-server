@@ -18,8 +18,12 @@
  *   blob1  method     'initialize' | 'tools/list' | 'tools/call' | 'ping' |
  *                     'prompts/list' | 'resources/list' | '<parse_error>' |
  *                     HTTP refusals (2.15.1): '<http_403_origin>' (blob5 = the
- *                     Origin's hostname) | '<http_405>' | '<http_400_version>'
- *                     (blob6 = the rejected MCP-Protocol-Version, 32 chars) | other
+ *                     Origin's class: known-host | localhost | extension | null |
+ *                     invalid | other) | '<http_405>' | '<http_400_version>'
+ *                     (blob6 = the rejected MCP-Protocol-Version if it is a
+ *                     published revision, else newer-date | older-date |
+ *                     other-date | empty | invalid) | other. Refusal points
+ *                     carry no user agent.
  *   blob2  tool       tool name for tools/call, else '-'
  *   blob3  outcome    'ok' | 'error'
  *   blob4  err_class  '-' | 'parse' | 'method_not_found' | 'invalid_params' |

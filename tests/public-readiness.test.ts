@@ -463,13 +463,14 @@ test('enum values match loosely on case, - _ and spaces; empty optional strings 
 test('403 / 405 / 400 refusals each write one telemetry datapoint [US-6]', async () => {
 	const points: { blobs?: string[]; doubles?: number[] }[] = [];
 	const WAE = { writeDataPoint: (p: { blobs?: string[] }) => points.push(p) };
-	let r = await post('ping', undefined, { WAE }, { origin: 'https://evil.example:8443' });
+	let r = await post('ping', undefined, { WAE }, { origin: 'https://evil.example:8443', 'user-agent': 'probe/1' });
 	assert.equal(r.resp.status, 403);
 	assert.equal(points.length, 1);
 	assert.equal(points[0].blobs?.[0], '<http_403_origin>');
 	assert.equal(points[0].blobs?.[2], 'error');
-	assert.equal(points[0].blobs?.[4], 'evil.example', 'hostname only, no scheme or port');
-	assert.ok(!JSON.stringify(points[0]).includes('https://evil.example'));
+	assert.equal(points[0].blobs?.[4], 'other', 'a class, never the hostname');
+	assert.equal(points[0].blobs?.[6], '-', 'refusals carry no user agent');
+	assert.ok(!JSON.stringify(points[0]).includes('evil'));
 
 	const get = await worker.fetch(
 		new Request('https://mcp.manamurah.com/mcp', { method: 'GET', headers: { 'user-agent': 'probe/1' } }),
@@ -478,13 +479,56 @@ test('403 / 405 / 400 refusals each write one telemetry datapoint [US-6]', async
 	assert.equal(get.status, 405);
 	assert.equal(points.length, 2);
 	assert.equal(points[1].blobs?.[0], '<http_405>');
-	assert.equal(points[1].blobs?.[6], 'probe/1');
+	assert.equal(points[1].blobs?.[6], '-', 'refusals carry no user agent');
 
 	r = await post('tools/list', undefined, { WAE }, { 'mcp-protocol-version': '2025-11-25-' + 'x'.repeat(40) });
 	assert.equal(r.resp.status, 400);
 	assert.equal(points.length, 3);
 	assert.equal(points[2].blobs?.[0], '<http_400_version>');
-	assert.equal(points[2].blobs?.[5], ('2025-11-25-' + 'x'.repeat(40)).slice(0, 32));
+	assert.equal(points[2].blobs?.[5], 'invalid', 'a class, never the caller text');
+	assert.ok(!JSON.stringify(points[2]).includes('xxxx'));
+});
+
+test('refusal telemetry stores only values from fixed lists [US-6]', async () => {
+	const origins: [string, string][] = [
+		['http://claude.ai', 'known-host'],
+		['https://www.claude.ai', 'known-host'],
+		['https://preview.chatgpt.com', 'known-host'],
+		['ftp://localhost', 'localhost'],
+		['chrome-extension://abcdefghijklmnop', 'extension'],
+		['moz-extension://1234-5678', 'extension'],
+		['null', 'null'],
+		['not a url', 'invalid'],
+		['https://claude.ai.evil.example', 'other'],
+		['https://someone-private.example.net', 'other'],
+	];
+	for (const [origin, want] of origins) {
+		const points: { blobs?: string[] }[] = [];
+		const WAE = { writeDataPoint: (p: { blobs?: string[] }) => points.push(p) };
+		const r = await post('ping', undefined, { WAE }, { origin });
+		assert.equal(r.resp.status, 403, origin);
+		assert.equal(points.length, 1, origin);
+		assert.equal(points[0].blobs?.[4], want, origin);
+	}
+
+	const versions: [string, string][] = [
+		['2025-11-25', '2025-11-25'],
+		['2026-07-28', '2026-07-28'],
+		['2027-01-01', 'newer-date'],
+		['2023-01-01', 'older-date'],
+		['2025-01-01', 'other-date'],
+		['', 'empty'],
+		['  ', 'empty'],
+		['my-secret-token', 'invalid'],
+	];
+	for (const [header, want] of versions) {
+		const points: { blobs?: string[] }[] = [];
+		const WAE = { writeDataPoint: (p: { blobs?: string[] }) => points.push(p) };
+		const r = await post('tools/list', undefined, { WAE }, { 'mcp-protocol-version': header });
+		assert.equal(r.resp.status, 400, JSON.stringify(header));
+		assert.equal(points.length, 1, JSON.stringify(header));
+		assert.equal(points[0].blobs?.[5], want, JSON.stringify(header));
+	}
 });
 
 test('README: tool counts and table match tools/list; no private links [US-7]', async () => {
