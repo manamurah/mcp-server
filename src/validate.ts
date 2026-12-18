@@ -8,10 +8,12 @@
  * properties, so an undeclared parameter (e.g. upstream's `dbg`) can never
  * reach manamurah.com.
  *
- * Lenient on things models commonly do: null/undefined for an optional
- * field means "absent", a numeric string ("5") is accepted for a
- * number/integer field and coerced, and a number is accepted for a string
- * field as its decimal text.
+ * Lenient on things models commonly do: null/undefined or an empty string
+ * for an optional field means "absent", a numeric string ("5") is accepted
+ * for a number/integer field and coerced, a number is accepted for a string
+ * field as its decimal text, and a string enum value that differs from one
+ * member only in case, '-', '_' or spaces ('wet-market', 'runcit') is
+ * replaced by that member.
  */
 
 export interface SchemaProp {
@@ -44,6 +46,16 @@ function clip(s: string, n = 40): string {
 
 const NUMERIC = /^\s*-?\d+(\.\d+)?\s*$/;
 
+const enumKey = (s: string): string => s.toLowerCase().replace(/[-_\s]/g, '');
+
+/** The unique string member equal to `value` up to case, '-', '_' and spaces; else `value`. */
+function looseEnum(value: string, members: readonly (string | number)[]): string {
+	if (members.includes(value)) return value;
+	const k = enumKey(value);
+	const hits = members.filter((m): m is string => typeof m === 'string' && enumKey(m) === k);
+	return hits.length === 1 ? hits[0] : value;
+}
+
 function checkValue(name: string, v: unknown, p: SchemaProp): ValueResult {
 	const fail = (why: string): ValueResult => ({ ok: false, message: `'${name}' ${why}` });
 	let value = v;
@@ -71,6 +83,7 @@ function checkValue(name: string, v: unknown, p: SchemaProp): ValueResult {
 			if (p.maxLength !== undefined && len > p.maxLength) {
 				return fail(`must be at most ${p.maxLength} characters.`);
 			}
+			if (p.enum) value = looseEnum(value, p.enum);
 			break;
 		}
 		case 'boolean': {
@@ -121,6 +134,9 @@ export function validateArgs(schema: ObjectSchema, raw: unknown): ValidateResult
 			};
 		}
 		if (v === null || v === undefined) continue;
+		// "" (or blanks) for an optional field = absent; a required one is
+		// still checked below and fails.
+		if (typeof v === 'string' && v.trim() === '' && !(schema.required ?? []).includes(k)) continue;
 		const r = checkValue(k, v, props[k]);
 		if (!r.ok) return r;
 		args[k] = r.value;

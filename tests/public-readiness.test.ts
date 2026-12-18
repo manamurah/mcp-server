@@ -435,3 +435,26 @@ test('chain, chain scope_value and category are canonicalised on a unique match 
 	await call('search_items', { query: 'ikan', category: 'IKAN DARAT' });
 	assert.equal(sent(5, 'category'), 'IKAN DARAT');
 });
+
+test('enum values match loosely on case, - _ and spaces; empty optional strings are absent [US-2]', async () => {
+	mockUpstream(() => okJson({ status: 'ok' }));
+	const sent = (i: number, k: string) => new URL(calls[i].url).searchParams.get(k);
+	let r = await call('nearby_premises', { latitude: 3.13, longitude: 101.68, chain_type: 'wet-market' });
+	assert.equal(r.json.result.isError, undefined);
+	assert.equal(sent(0, 'chain_type'), 'WET_MARKET');
+	r = await call('fama_price_history', { item_id: 46, level: 'runcit' });
+	assert.equal(sent(1, 'level'), 'RUNCIT');
+	r = await call('top_movers', { chain_group: 'kedai_runcit', period: 'Monthly' });
+	assert.equal(sent(2, 'chain_group'), 'kedai-runcit');
+	assert.equal(sent(2, 'period'), 'monthly');
+	assert.equal(calls.length, 3);
+	// Still strict: no loose match → rejected; required empty → rejected.
+	r = await call('nearby_premises', { latitude: 3.13, longitude: 101.68, chain_type: 'market' });
+	assert.equal(r.json.result.isError, true);
+	r = await call('search_items', { query: '' });
+	assert.equal(r.json.result.isError, true);
+	r = await call('find_cheapest', { category: '', state: ' ' });
+	assert.equal(r.json.result.isError, true);
+	assert.match(r.json.result.content[0].text, /find_cheapest requires either 'item_code'/);
+	assert.equal(calls.length, 3, 'none of the refused calls went upstream');
+});
