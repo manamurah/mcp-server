@@ -457,6 +457,14 @@ test('enum values match loosely on case, - _ and spaces; empty optional strings 
 	r = await call('find_cheapest', { category: '', state: ' ' });
 	assert.equal(r.json.result.isError, true);
 	assert.match(r.json.result.content[0].text, /find_cheapest requires either 'item_code'/);
+	// Blank = absent only for free-text strings: a blank number or enum is
+	// still refused, so it never silently drops a filter [O-R3].
+	r = await call('find_cheapest', { item_code: 1, radius_km: '' });
+	assert.equal(r.json.result.isError, true);
+	r = await call('find_cheapest', { item_code: 1, latitude: '', longitude: '' });
+	assert.equal(r.json.result.isError, true);
+	r = await call('price_history', { item_code: 1, scope: '', scope_value: 'Selangor' });
+	assert.equal(r.json.result.isError, true);
 	assert.equal(calls.length, 3, 'none of the refused calls went upstream');
 });
 

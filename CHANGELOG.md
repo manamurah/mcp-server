@@ -22,7 +22,8 @@ and the `serverInfo.version` returned by the MCP `initialize` method.
 - **Enum values** that differ from exactly one allowed value only in case,
   `-`, `_` or spaces are accepted as that value (`wet-market` →
   `WET_MARKET`, `runcit` → `RUNCIT`, `kedai_runcit` → `kedai-runcit`).
-  An empty optional argument counts as absent.
+  An empty optional text argument counts as absent; an empty number or
+  enum argument is still refused.
 - **IPv6 rate-limit keys.** The per-address `tools/call` limit and the
   caller key use an IPv6 address's /64 (IPv4 unchanged; IPv4-mapped IPv6
   counts as the IPv4), so one IPv6 host no longer gets a fresh bucket per

@@ -8,8 +8,8 @@
  * properties, so an undeclared parameter (e.g. upstream's `dbg`) can never
  * reach manamurah.com.
  *
- * Lenient on things models commonly do: null/undefined or an empty string
- * for an optional field means "absent", a numeric string ("5") is accepted
+ * Lenient on things models commonly do: null/undefined, or an empty string
+ * for an optional free-text (non-enum string) field, means "absent", a numeric string ("5") is accepted
  * for a number/integer field and coerced, a number is accepted for a string
  * field as its decimal text, and a string enum value that differs from one
  * member only in case, '-', '_' or spaces ('wet-market', 'runcit') is
@@ -134,9 +134,18 @@ export function validateArgs(schema: ObjectSchema, raw: unknown): ValidateResult
 			};
 		}
 		if (v === null || v === undefined) continue;
-		// "" (or blanks) for an optional field = absent; a required one is
-		// still checked below and fails.
-		if (typeof v === 'string' && v.trim() === '' && !(schema.required ?? []).includes(k)) continue;
+		// "" (or blanks) for an optional free-text field = absent; a required
+		// one is still checked below and fails. A blank number or enum is
+		// refused, so it never silently drops a filter.
+		if (
+			typeof v === 'string' &&
+			v.trim() === '' &&
+			!(schema.required ?? []).includes(k) &&
+			props[k].type === 'string' &&
+			!props[k].enum
+		) {
+			continue;
+		}
 		const r = checkValue(k, v, props[k]);
 		if (!r.ok) return r;
 		args[k] = r.value;
