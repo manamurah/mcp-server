@@ -596,3 +596,23 @@ test('state hint says what the site matches: case-insensitive, otherwise as spel
 		assert.match(d, /Letter case and outer spaces are ignored/, name);
 	}
 });
+
+test('descriptions match the site: category case, unit, FAMA comparable rule', async () => {
+	const r = await post('tools/list');
+	const tools = r.json.result.tools as {
+		name: string;
+		description: string;
+		inputSchema: { properties: Record<string, { description?: string }> };
+	}[];
+	const byName = new Map(tools.map((t) => [t.name, t]));
+	for (const name of ['search_items', 'find_cheapest', 'top_movers', 'chain_mom_movers', 'region_gap']) {
+		const d = byName.get(name)?.inputSchema.properties.category?.description ?? '';
+		assert.match(d, /[Ll]etter case is ignored/, `${name}.category`);
+	}
+	for (const name of ['find_cheapest', 'compare_prices', 'price_change', 'top_movers', 'basket_watch', 'chain_mom_movers', 'region_gap']) {
+		assert.match(byName.get(name)?.description ?? '', /carries unit, the pack size/, `${name}: unit`);
+	}
+	const fama = byName.get('fama_top_movers')?.description ?? '';
+	assert.ok(!/changed count/.test(fama), 'no equal-count rule');
+	assert.match(fama, /comparable is true when at least 5 states reported on both dates/);
+});

@@ -199,6 +199,14 @@ const MONTHS_WINDOW = [1, 3, 6, 12] as const;
 const STATES_HINT =
 	"Malaysian state or federal territory, e.g. 'Selangor', 'W.P. Kuala Lumpur', 'Pulau Pinang'. Letter case and outer spaces are ignored; otherwise spell it as shown ('W.P. Kuala Lumpur', not 'Kuala Lumpur' or 'negeri_sembilan').";
 
+const CATEGORY_HINT =
+	"Optional item_category filter, e.g. 'BERAS', 'BAHAN LAUT', 'SAYUR-SAYURAN'. Letter case is ignored.";
+// Price rows gained `unit` in 2.15.1 (pack size from the item record).
+const UNIT_NOTE =
+	"Each item row carries unit, the pack size its price is for (e.g. '1kg', '500 g'), or null when the item record has none.";
+const UNIT_NOTE_ONE_ITEM =
+	"The response carries unit, the pack size the prices are for (e.g. '1kg', '500 g'), or null when the item record has none.";
+
 // FAMA-specific enums. The catalogue is independent of KPDN/PriceCatcher —
 // items are FAMA's own 1..46 ids and three price levels are tracked daily
 // and independently. See manamurah-data-2026 `manamurah_etl/fama/`.
@@ -231,7 +239,7 @@ const TOOL_DEFS: ToolDef[] = [
 					type: 'string',
 					maxLength: 64,
 					description:
-						"Optional item_category filter. Examples: 'BUAH-BUAHAN' (fruits), 'SAYUR-SAYURAN' (vegetables), 'DAGING' (meat), 'BAHAN LAUT' (seafood). Matched case-insensitively against the category list.",
+						"Optional item_category filter. Examples: 'BUAH-BUAHAN' (fruits), 'SAYUR-SAYURAN' (vegetables), 'DAGING' (meat), 'BAHAN LAUT' (seafood). Letter case is ignored.",
 				},
 			},
 			required: ['query'],
@@ -241,7 +249,9 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'find_cheapest',
 		description:
-			"Return up to 10 premises with the lowest price in the latest published week, cheapest first. Anchor EITHER on a numeric item_code (one SKU — call search_items first to resolve a name) OR on a category slug (e.g. 'BERAS' for rice, 'AYAM' for chicken) to search across every SKU in that category and return each store's single cheapest one — use category when the user names a staple ('rice', 'chicken') rather than a specific product. For 'cheapest near me / near <place>', pass latitude+longitude (geocode the place yourself; don't ask for coordinates) with an optional radius_km. PriceCatcher samples only a few SKUs per store each week, so a narrow geo/chain/SKU filter is often empty — when that happens the query AUTO-WIDENS (drops chain, expands the radius, then falls back to district/state/national) and reports how far in `widened`+`widen_note`: surface that caveat instead of claiming a store has no stock.",
+			"Return up to 10 premises with the lowest price in the latest published week, cheapest first. Anchor EITHER on a numeric item_code (one SKU — call search_items first to resolve a name) OR on a category name (e.g. 'BERAS' for rice, 'AYAM' for chicken) to search across every SKU in that category and return each store's single cheapest one — use category when the user names a staple ('rice', 'chicken') rather than a specific product. For 'cheapest near me / near <place>', pass latitude+longitude (geocode the place yourself; don't ask for coordinates) with an optional radius_km. PriceCatcher samples only a few SKUs per store each week, so a narrow geo/chain/SKU filter is often empty — when that happens the query AUTO-WIDENS (drops chain, expands the radius, then falls back to district/state/national) and reports how far in `widened`+`widen_note`: surface that caveat instead of claiming a store has no stock. " +
+			UNIT_NOTE +
+			' In category mode the rows can be different SKUs with different units; in item mode unit is also given at the top level.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -254,7 +264,7 @@ const TOOL_DEFS: ToolDef[] = [
 					type: 'string',
 					maxLength: 64,
 					description:
-						"item_category slug to search across all its SKUs (e.g. 'BERAS', 'AYAM'). Returns each store's single cheapest SKU. Use instead of item_code for staple categories.",
+						"item_category name to search across all its SKUs (e.g. 'BERAS', 'AYAM'); letter case is ignored. Returns each store's single cheapest SKU. Use instead of item_code for staple categories.",
 				},
 				latitude: {
 					type: 'number',
@@ -362,7 +372,8 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'compare_prices',
 		description:
-			"Compare one item's latest published weekly price across national / state / district / chain / urbanisation dimensions in a single call. Use for 'is this a good price' or 'how does X compare across states'. Resolve names to ids/slugs via the `manamurah://catalogue/items` and `manamurah://catalogue/states` resources.",
+			"Compare one item's latest published weekly price across national / state / district / chain / urbanisation dimensions in a single call. Use for 'is this a good price' or 'how does X compare across states'. Resolve names to ids/slugs via the `manamurah://catalogue/items` and `manamurah://catalogue/states` resources. " +
+			UNIT_NOTE_ONE_ITEM,
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -398,7 +409,8 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'price_change',
 		description:
-			"Compare one item's latest published week to its price 1/3/6/12 months ago at any rollup scope (national / state / district / chain / urbanisation / region / chain_group). Returns current_week, comparison_week, absolute_change, pct_change, and direction (up/down/stable). Use for 'how much has X changed' questions. scope='chain_group' rolls premises up by storefront type — slug values 'supermarket', 'kedai-runcit', 'pasar' — and resolves on the monthly index (no period flag needed).",
+			"Compare one item's latest published week to its price 1/3/6/12 months ago at any rollup scope (national / state / district / chain / urbanisation / region / chain_group). Returns current_week, comparison_week, absolute_change, pct_change, and direction (up/down/stable). Use for 'how much has X changed' questions. scope='chain_group' rolls premises up by storefront type — slug values 'supermarket', 'kedai-runcit', 'pasar' — and resolves on the monthly index (no period flag needed). " +
+			UNIT_NOTE_ONE_ITEM,
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -418,14 +430,15 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'top_movers',
 		description:
-			"The items that moved most in price in the latest published week vs the week before (or month vs prev month with period='monthly'). Returns top N risers and fallers sorted by absolute percentage change. Use for 'what went up/down recently' or 'biggest price changes'. The scope filters (state / region / chain_group) are mutually exclusive — pass at most one. chain_group requires period='monthly' (storefront-type rollups only exist in the monthly index).",
+			"The items that moved most in price in the latest published week vs the week before (or month vs prev month with period='monthly'). Returns top N risers and fallers sorted by absolute percentage change. Use for 'what went up/down recently' or 'biggest price changes'. The scope filters (state / region / chain_group) are mutually exclusive — pass at most one. chain_group requires period='monthly' (storefront-type rollups only exist in the monthly index). " +
+			UNIT_NOTE,
 		inputSchema: {
 			type: 'object',
 			properties: {
 				category: {
 					type: 'string',
 					maxLength: 64,
-					description: 'Optional item_category filter.',
+					description: CATEGORY_HINT,
 				},
 				state: {
 					type: 'string',
@@ -473,7 +486,8 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'basket_watch',
 		description:
-			"Track total cost for a 1–20 item basket over 1/3/6/12 months at any rollup scope (national / state / district / chain / urbanisation / region / chain_group). Returns current_total, comparison_total, pct_change, and per-item breakdown. Items missing from either week are listed as missing_items and excluded from totals (no silent zero-fill). scope='chain_group' rolls premises up by storefront type — slug values 'supermarket', 'kedai-runcit', 'pasar' — and resolves on the monthly index.",
+			"Track total cost for a 1–20 item basket over 1/3/6/12 months at any rollup scope (national / state / district / chain / urbanisation / region / chain_group). Returns current_total, comparison_total, pct_change, and per-item breakdown. Items missing from either week are listed as missing_items and excluded from totals (no silent zero-fill). scope='chain_group' rolls premises up by storefront type — slug values 'supermarket', 'kedai-runcit', 'pasar' — and resolves on the monthly index. " +
+			UNIT_NOTE,
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -495,7 +509,8 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'chain_mom_movers',
 		description:
-			"Find the biggest month-over-month price movers within a chain (or across all chains). Returns top risers and fallers with MoM and YoY per row, plus the premise_count backing each average. Use for 'what's up at AEON this month', 'biggest monthly movers at MYDIN', or 'which DAGING items rose most across hypermarkets'. For week-over-week use top_movers (period='weekly'); for one item's full history use price_history.",
+			"Find the biggest month-over-month price movers within a chain (or across all chains). Returns top risers and fallers with MoM and YoY per row, plus the premise_count backing each average. Use for 'what's up at AEON this month', 'biggest monthly movers at MYDIN', or 'which DAGING items rose most across hypermarkets'. For week-over-week use top_movers (period='weekly'); for one item's full history use price_history. " +
+			UNIT_NOTE,
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -514,7 +529,7 @@ const TOOL_DEFS: ToolDef[] = [
 				category: {
 					type: 'string',
 					maxLength: 64,
-					description: 'Optional item_category filter.',
+					description: CATEGORY_HINT,
 				},
 				limit: { type: 'integer', minimum: 1, maximum: 20 },
 				min_premises: {
@@ -530,7 +545,8 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'region_gap',
 		description:
-			"Rank items by Semenanjung vs Borneo regional price gap. Returns top N items where Borneo is pricier (positive gap) and top N where Semenanjung is pricier (negative gap), in one round-trip. Built on the region monthly/weekly rollup. Use for surfacing regional disparities ('what items are notably more expensive in Borneo this month?') without double-querying scope='region' and diffing client-side. Tunable: `category` filter, `period` (monthly default), `limit`, `min_pct` to ignore parity-grade gaps.",
+			"Rank items by Semenanjung vs Borneo regional price gap. Returns top N items where Borneo is pricier (positive gap) and top N where Semenanjung is pricier (negative gap), in one round-trip. Built on the region monthly/weekly rollup. Use for surfacing regional disparities ('what items are notably more expensive in Borneo this month?') without double-querying scope='region' and diffing client-side. Tunable: `category` filter, `period` (monthly default), `limit`, `min_pct` to ignore parity-grade gaps. " +
+			UNIT_NOTE,
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -538,7 +554,7 @@ const TOOL_DEFS: ToolDef[] = [
 					type: 'string',
 					maxLength: 64,
 					description:
-						"Optional item_category filter. Examples: 'BUAH-BUAHAN', 'SAYUR-SAYURAN', 'DAGING', 'BAHAN LAUT'. Matched case-insensitively against the category list.",
+						"Optional item_category filter. Examples: 'BUAH-BUAHAN', 'SAYUR-SAYURAN', 'DAGING', 'BAHAN LAUT'. Letter case is ignored.",
 				},
 				period: {
 					type: 'string',
@@ -662,7 +678,7 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'fama_top_movers',
 		description:
-			"Daily-cadence movers per FAMA price level — daily counterpart to top_movers, separable by level so callers can ask 'what jumped at the farm-gate' (level='LADANG') distinctly from 'what jumped at retail' (level='RUNCIT'). The comparison is anchored on the latest available date in the index (often 2-4 days behind today due to FAMA's publishing lag), not on today; days_actual echoes the realised gap. Items lacking either anchor or comparison observation are excluded — no zero-fill. Graded items (eggs) are compared like for like: both prices are means of the grades reported on both dates, named in gred. At grain='national' each row carries states_current and states_comparison, the number of states FAMA published a price for on each date (0 when it publishes only the national figure for that item). FAMA's national figure averages whichever markets reported, so a move resting on fewer than 5 states on either date, or on a changed count, can be a change of sample rather than of price; manamurah.com does not quote those. A row's page is https://manamurah.com/fama/<item_slug>-<item_id>. LADANG coverage is the patchiest — expect shorter lists at level='LADANG' even with min_pct lowered. grain='daerah' is unsupported (sparse coverage).",
+			"Daily-cadence movers per FAMA price level — daily counterpart to top_movers, separable by level so callers can ask 'what jumped at the farm-gate' (level='LADANG') distinctly from 'what jumped at retail' (level='RUNCIT'). The comparison is anchored on the latest available date in the index (often 2-4 days behind today due to FAMA's publishing lag), not on today; days_actual echoes the realised gap. Items lacking either anchor or comparison observation are excluded — no zero-fill. Graded items (eggs) are compared like for like: both prices are means of the grades reported on both dates, named in gred. At grain='national' each row carries states_current and states_comparison, the number of states FAMA published a price for on each date (0 when it publishes only the national figure for that item). FAMA's national figure averages whichever markets reported, so part of a move can be a change of sample rather than of price. Each national row's comparable is true when at least 5 states reported on both dates, the rule manamurah.com uses before it quotes a national move; false otherwise; null when the state counts are unknown. A warning line counts the returned rows that are not comparable. A row's page is https://manamurah.com/fama/<item_slug>-<item_id>. LADANG coverage is the patchiest — expect shorter lists at level='LADANG' even with min_pct lowered. grain='daerah' is unsupported (sparse coverage).",
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -1007,7 +1023,7 @@ async function handleToolCall(
 		return toolResult(
 			request,
 			toolError(
-				"find_cheapest requires either 'item_code' (a specific SKU from search_items) or 'category' (an item_category slug like 'BERAS')."
+				"find_cheapest requires either 'item_code' (a specific SKU from search_items) or 'category' (an item_category name like 'BERAS')."
 			)
 		);
 	}
