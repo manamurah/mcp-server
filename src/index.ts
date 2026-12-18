@@ -1055,6 +1055,34 @@ async function handleToolCall(
 	});
 }
 
+/**
+ * RPC method names that may be stored in telemetry as themselves: the
+ * methods handleMCP answers plus the two notifications clients send.
+ * Anything else is caller text and is stored as '<other>' (or
+ * 'notifications/<other>'), so a caller can never write its own text
+ * into telemetry or pass as one of the '<http_*>' refusal labels.
+ */
+const KNOWN_METHODS: ReadonlySet<string> = new Set([
+	'initialize',
+	'tools/list',
+	'tools/call',
+	'prompts/list',
+	'prompts/get',
+	'completion/complete',
+	'resources/list',
+	'resources/read',
+	'resources/templates/list',
+	'ping',
+	'notifications/initialized',
+	'notifications/cancelled',
+]);
+
+function methodLabel(m: unknown): string {
+	if (typeof m !== 'string') return '<other>';
+	if (KNOWN_METHODS.has(m)) return m;
+	return m.startsWith('notifications/') ? 'notifications/<other>' : '<other>';
+}
+
 async function handleMCP(
 	request: MCPRequest,
 	baseUrl: string,
@@ -1278,7 +1306,7 @@ export default {
 				body?.id === null;
 			if (isNotification) {
 				recordMcp(env.WAE, {
-					method: body?.method ?? '-',
+					method: methodLabel(body?.method),
 					ok: true,
 					userAgent,
 					latencyMs: Date.now() - startedAt
@@ -1374,7 +1402,7 @@ export default {
 			// 100% on every other method.
 			if (!isCompletion || Math.random() < 0.1) {
 				recordMcp(env.WAE, {
-					method: body?.method,
+					method: methodLabel(body?.method),
 					tool: meta.tool,
 					resource: meta.resource,
 					prompt: meta.prompt,

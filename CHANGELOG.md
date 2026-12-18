@@ -38,6 +38,10 @@ and the `serverInfo.version` returned by the MCP `initialize` method.
   describes `comparable`: true when at least 5 states reported on both
   dates, the rule manamurah.com uses before it quotes a national move
   (replacing "or on a changed count").
+- **Telemetry method labels.** A JSON-RPC method the server does not
+  answer is recorded as `<other>` (or `notifications/<other>`), never as
+  the caller's text, so a request cannot write free text into telemetry
+  or pass as a refusal label.
 
 ### Added
 

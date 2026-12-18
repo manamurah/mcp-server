@@ -539,6 +539,44 @@ test('refusal telemetry stores only values from fixed lists [US-6]', async () =>
 	}
 });
 
+test('RPC method labels in telemetry come from a fixed list, never caller text [X-C2]', async () => {
+	const send = async (body: unknown, WAE: unknown) =>
+		worker.fetch(
+			new Request('https://mcp.manamurah.com/mcp', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', 'user-agent': 'test/1.0' },
+				body: JSON.stringify(body),
+			}),
+			{ WAE } as never
+		);
+	const cases: [unknown, string][] = [
+		[{ jsonrpc: '2.0', id: 1, method: 'my name is X' }, '<other>'],
+		[{ jsonrpc: '2.0', id: 2, method: 'x'.repeat(5000) }, '<other>'],
+		[{ jsonrpc: '2.0', id: 3, method: 42 }, '<other>'],
+		[{ jsonrpc: '2.0', method: '<http_405>' }, '<other>'],
+		[{ jsonrpc: '2.0', method: '<http_403_origin>' }, '<other>'],
+		[{ jsonrpc: '2.0', method: 'notifications/my phone is 012' }, 'notifications/<other>'],
+		[{ jsonrpc: '2.0', method: 'notifications/initialized' }, 'notifications/initialized'],
+		[{ jsonrpc: '2.0', method: 'notifications/cancelled', params: {} }, 'notifications/cancelled'],
+		[{ jsonrpc: '2.0', id: 4, method: 'ping' }, 'ping'],
+		[{ jsonrpc: '2.0', id: 5, method: 'tools/list' }, 'tools/list'],
+	];
+	for (const [body, want] of cases) {
+		const points: { indexes?: string[]; blobs?: string[] }[] = [];
+		const WAE = { writeDataPoint: (p: { indexes?: string[]; blobs?: string[] }) => points.push(p) };
+		await send(body, WAE);
+		const label = JSON.stringify(body).slice(0, 80);
+		assert.equal(points.length, 1, label);
+		assert.equal(points[0].indexes?.[0], want, label);
+		assert.equal(points[0].blobs?.[0], want, label);
+		assert.ok(!JSON.stringify(points[0]).includes('my name'), label);
+		assert.ok(!JSON.stringify(points[0]).includes('my phone'), label);
+	}
+	// The caller still sees its own method name in the -32601 reply.
+	const r = await post('my name is X');
+	assert.equal(r.json.error.code, -32601);
+});
+
 test('README: tool counts and table match tools/list; no private links [US-7]', async () => {
 	const { json } = await post('tools/list');
 	const names = (json.result.tools as any[]).map((t) => t.name as string);

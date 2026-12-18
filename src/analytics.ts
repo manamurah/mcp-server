@@ -22,8 +22,9 @@
  *                     invalid | other) | '<http_405>' | '<http_400_version>'
  *                     (blob6 = the rejected MCP-Protocol-Version if it is a
  *                     published revision, else newer-date | older-date |
- *                     other-date | empty | invalid) | other. Refusal points
- *                     carry no user agent.
+ *                     other-date | empty | invalid). Any other method is
+ *                     stored as '<other>' or 'notifications/<other>', never
+ *                     the caller's text. Refusal points carry no user agent.
  *   blob2  tool       tool name for tools/call, else '-'
  *   blob3  outcome    'ok' | 'error'
  *   blob4  err_class  '-' | 'parse' | 'method_not_found' | 'invalid_params' |
@@ -121,7 +122,7 @@ export function recordMcp(wae: WaeBinding | undefined, p: McpTelemetryPoint): vo
 		wae.writeDataPoint({
 			indexes: [index],
 			blobs: [
-				p.method || '-',
+				trunc(p.method, 64),
 				tool,
 				p.ok ? 'ok' : 'error',
 				p.errorClass ? trunc(p.errorClass, 32) : errClass(p.errorCode),
