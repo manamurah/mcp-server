@@ -1289,7 +1289,7 @@ export default {
 				return rpcErrorResponse(
 					400,
 					-32600,
-					`Unsupported MCP-Protocol-Version '${protoHeader.slice(0, 32)}'. Supported: ${[...ACCEPTED_PROTOCOL_HEADERS].join(', ')}.`
+					`Unsupported MCP-Protocol-Version '${protoHeader.slice(0, 32)}'. Supported: ${[...SUPPORTED_PROTOCOL_VERSIONS].join(', ')}.`
 				);
 			}
 			const meta: CallMeta = {};

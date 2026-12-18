@@ -302,7 +302,7 @@ MANAMURAH_API_BASE = "https://staging.manamurah.com"
 | You see | Why | What to do |
 | ------- | --- | ---------- |
 | HTTP 403 `Origin not allowed` | A browser-based client on an origin not in the allowlist above | Use a server-side client (no `Origin` header), or ask for the origin to be added |
-| HTTP 400 `Unsupported MCP-Protocol-Version` | The client sent a protocol version this server does not speak | Use one of 2025-06-18, 2025-03-26 or 2024-11-05; the message lists them |
+| HTTP 400 `Unsupported MCP-Protocol-Version` | The client sent a protocol version this server does not speak | Use 2025-06-18 or 2024-11-05 (the versions `initialize` negotiates); the message lists them |
 | HTTP 405 | A GET or other non-POST request to `/mcp` | Send JSON-RPC as HTTP POST |
 | Tool result `Too many price lookups right now` | This server's `tools/call` limit was reached | Wait the number of seconds the message gives, then retry |
 | Tool result `manamurah.com is rate-limiting requests` | The price API behind this server is busy | Wait the number of seconds the message gives, then retry |

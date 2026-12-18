@@ -287,6 +287,8 @@ test('MCP-Protocol-Version: supported passes, unsupported → 400', async () => 
 	const bad = await post('ping', undefined, {}, { 'mcp-protocol-version': '1900-01-01' });
 	assert.equal(bad.resp.status, 400);
 	assert.equal(bad.json.error.code, -32600);
+	// 2025-03-26 is accepted as a header but never offered [X-C3].
+	assert.doesNotMatch(bad.json.error.message, /2025-03-26/);
 });
 
 test('CORS preflight allows MCP-Protocol-Version and exposes Mcp-Session-Id', async () => {
@@ -589,6 +591,7 @@ test('README: tool counts and table match tools/list; no private links [US-7]', 
 	for (const n of names) assert.match(readme, new RegExp('\\| `' + n + '`'), `README table lists ${n}`);
 	assert.doesNotMatch(readme, /gitlab\.com\/agagroup/, 'no private GitLab links');
 	assert.doesNotMatch(readme, /CORS-open/, 'Origin allowlist, not CORS-open');
+	assert.doesNotMatch(readme, /2025-03-26/, 'not an advertised protocol version [X-C3]');
 	assert.doesNotMatch(readme, /this week/i);
 	assert.match(readme, /Add custom connector/);
 	assert.match(readme, /## Troubleshooting/);
