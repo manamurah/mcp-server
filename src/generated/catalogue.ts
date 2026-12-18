@@ -7,7 +7,7 @@
  * Recency:       12 months (prices_weekly.weekdate)
  *
  * Produced by scripts/gen-catalogue.mjs from scripts/catalogue.json.
- * To refresh: re-run export_catalogue.sql on AGALLM, copy catalogue.json
+ * To refresh: re-run export_catalogue.sql on the data host, copy catalogue.json
  * into scripts/, then `node scripts/gen-catalogue.mjs`. Embedded as the
  * sole data source for #1 Resources + #3 Completions (zero-network).
  */

@@ -11,7 +11,7 @@ import worker from '../src/index.ts';
 import { readResource, RESOURCES } from '../src/resources.ts';
 import { CHAINS, CATEGORIES } from '../src/generated/catalogue.ts';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 
 type Captured = { url: string; headers: Record<string, string>; redirect?: RequestRedirect };
 const realFetch = globalThis.fetch;
@@ -612,6 +612,23 @@ test('README: tool counts and table match tools/list; no private links [US-7]', 
 	assert.doesNotMatch(readme, /2025-03-26/, 'not an advertised protocol version [X-C3]');
 	const upstreamSrc = readFileSync(new URL('../src/upstream.ts', import.meta.url), 'utf8');
 	assert.doesNotMatch(upstreamSrc, /src\/lib\//, 'no private site-repo paths [O-R7]');
+	// The repo is public: no private host, LAN address, home path or private
+	// GitLab link in shipped or documented files [O-R6].
+	const root = new URL('../', import.meta.url);
+	const files = ['CHANGELOG.md', 'README.md'];
+	for (const dir of ['src', 'scripts', 'docs']) {
+		for (const f of readdirSync(new URL(dir, root), { recursive: true }) as string[]) {
+			if (/\.(ts|mjs|js|md|sql)$/.test(f)) files.push(`${dir}/${f}`);
+		}
+	}
+	assert.ok(files.length > 10, `scanned ${files.length} files`);
+	for (const f of files) {
+		assert.doesNotMatch(
+			readFileSync(new URL(f, root), 'utf8'),
+			/gitlab\.com\/agagroup|AGALLM|172\.20\.|\/Users\//,
+			f
+		);
+	}
 	assert.doesNotMatch(readme, /this week/i);
 	assert.match(readme, /Add custom connector/);
 	assert.match(readme, /## Troubleshooting/);

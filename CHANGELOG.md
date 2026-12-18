@@ -349,9 +349,8 @@ All additive — `item_code`-only calls are unchanged (the input now accepts
 
 ### Notes
 
-- **Upstream contract** is defined by the SK MR
-  [agagroup/apps/manamurah_20240322!6](https://gitlab.com/agagroup/apps/manamurah_20240322/-/merge_requests/6)
-  — this Worker just advertises the schema; the SK API enforces it.
+- **Upstream contract** is defined by the manamurah.com API — this
+  Worker just advertises the schema; the site's API enforces it.
 
 ### Changed
 
