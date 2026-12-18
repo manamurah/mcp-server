@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Catalogue generator — reads scripts/catalogue.json (produced by
- * manamurah-data-2026/scripts/export_catalogue.sql, run on AGALLM) and emits
+ * manamurah-data-2026/scripts/export_catalogue.sql, run on the data host) and emits
  * src/generated/catalogue.ts: typed, sorted, embedded reference consts plus a
  * provenance header.
  *
@@ -130,7 +130,7 @@ const out = `/**
  * Recency:       ${provenance.recent_active_window}
  *
  * Produced by scripts/gen-catalogue.mjs from scripts/catalogue.json.
- * To refresh: re-run export_catalogue.sql on AGALLM, copy catalogue.json
+ * To refresh: re-run export_catalogue.sql on the data host, copy catalogue.json
  * into scripts/, then \`node scripts/gen-catalogue.mjs\`. Embedded as the
  * sole data source for #1 Resources + #3 Completions (zero-network).
  */

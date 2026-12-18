@@ -74,12 +74,23 @@ interface MCPResponse {
 }
 
 import { CHANGELOG_MARKDOWN } from './changelog.js';
-import { recordMcp, type CallMeta } from './analytics.js';
+import { recordMcp, type CallMeta, type McpTelemetryPoint } from './analytics.js';
 import { RESOURCES, listResources, readResource } from './resources.js';
 import { PROMPTS, listPrompts, getPrompt, resolveCompleter } from './prompts.js';
 import type { CompletionRef, CompletionContext } from './mcp-types.js';
-import { callUpstream, callerHash, toolError, type ToolResult } from './upstream.js';
+import { callUpstream, callerHash, ipBucket, toolError, type ToolResult } from './upstream.js';
 import { validateArgs } from './validate.js';
+import { CHAINS, CATEGORIES } from './generated/catalogue.js';
+
+/**
+ * How the manifests describe the tools/call limits. The rate-limit bindings
+ * are approximate and count per Cloudflare location, so the numbers are
+ * stated as "about", never as caps.
+ */
+const RATE_LIMIT_TEXT =
+	'tools/call: about 30 per 10 s per caller and about 300 per minute per address ' +
+	'(an IPv6 /64 counts as one address), counted per Cloudflare location, plus an ' +
+	'overall limit; limits are approximate';
 
 // ---------------------------------------------------------------------
 // Server identity — single source of truth for serverInfo.version,
@@ -89,7 +100,7 @@ import { validateArgs } from './validate.js';
 
 const SERVER_NAME = 'manamurah';                  // MCP serverInfo.name
 const SERVER_PACKAGE_NAME = 'manamurah-mcp-server'; // human-facing
-const SERVER_VERSION = '2.15.0';
+const SERVER_VERSION = '2.15.1';
 const PROTOCOL_VERSION = '2025-06-18';                         // server's preferred/latest
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2024-11-05'] as const;
 
@@ -100,6 +111,30 @@ const ACCEPTED_PROTOCOL_HEADERS: ReadonlySet<string> = new Set([
 	...SUPPORTED_PROTOCOL_VERSIONS,
 	'2025-03-26',
 ]);
+
+// Published MCP protocol revisions (spec dates). A refused MCP-Protocol-Version
+// reaches telemetry only as one of these, or as a class (protocolClass).
+const KNOWN_PROTOCOL_REVISIONS: readonly string[] = [
+	'2024-11-05',
+	'2025-03-26',
+	'2025-06-18',
+	'2025-11-25',
+	'2026-07-28',
+];
+
+/**
+ * Telemetry value for a refused MCP-Protocol-Version: the value itself when it
+ * is a known revision, else a class from a fixed list (newer-date, older-date,
+ * other-date, empty, invalid). Caller text never reaches telemetry.
+ */
+function protocolClass(header: string): string {
+	if (KNOWN_PROTOCOL_REVISIONS.includes(header)) return header;
+	if (header.trim() === '') return 'empty';
+	if (!/^\d{4}-\d{2}-\d{2}$/.test(header)) return 'invalid';
+	if (header > KNOWN_PROTOCOL_REVISIONS[KNOWN_PROTOCOL_REVISIONS.length - 1]) return 'newer-date';
+	if (header < KNOWN_PROTOCOL_REVISIONS[0]) return 'older-date';
+	return 'other-date';
+}
 
 function negotiateProtocol(requested: unknown): string {
 	return typeof requested === 'string' &&
@@ -172,7 +207,15 @@ const SCOPES = [
 const MONTHS_WINDOW = [1, 3, 6, 12] as const;
 
 const STATES_HINT =
-	"Malaysian state or federal territory, e.g. 'Selangor', 'W.P. Kuala Lumpur', 'Pulau Pinang'. Case-sensitive.";
+	"Malaysian state or federal territory, e.g. 'Selangor', 'W.P. Kuala Lumpur', 'Pulau Pinang'. Letter case and outer spaces are ignored; otherwise spell it as shown ('W.P. Kuala Lumpur', not 'Kuala Lumpur' or 'negeri_sembilan').";
+
+const CATEGORY_HINT =
+	"Optional item_category filter, e.g. 'BERAS', 'BAHAN LAUT', 'SAYUR-SAYURAN'. Letter case is ignored.";
+// Price rows gained `unit` in 2.15.1 (pack size from the item record).
+const UNIT_NOTE =
+	"Each item row carries unit, the pack size its price is for (e.g. '1kg', '500 g'), or null when the item record has none.";
+const UNIT_NOTE_ONE_ITEM =
+	"The response carries unit, the pack size the prices are for (e.g. '1kg', '500 g'), or null when the item record has none.";
 
 // FAMA-specific enums. The catalogue is independent of KPDN/PriceCatcher —
 // items are FAMA's own 1..46 ids and three price levels are tracked daily
@@ -206,7 +249,7 @@ const TOOL_DEFS: ToolDef[] = [
 					type: 'string',
 					maxLength: 64,
 					description:
-						"Optional item_category filter. Examples: 'BUAH-BUAHAN' (fruits), 'SAYUR-SAYURAN' (vegetables), 'DAGING' (meat), 'IKAN-IKAN' (fish). Case-sensitive.",
+						"Optional item_category filter. Examples: 'BUAH-BUAHAN' (fruits), 'SAYUR-SAYURAN' (vegetables), 'DAGING' (meat), 'BAHAN LAUT' (seafood). Letter case is ignored.",
 				},
 			},
 			required: ['query'],
@@ -216,7 +259,9 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'find_cheapest',
 		description:
-			"Return up to 10 premises with the lowest price in the latest published week, cheapest first. Anchor EITHER on a numeric item_code (one SKU — call search_items first to resolve a name) OR on a category slug (e.g. 'BERAS' for rice, 'AYAM' for chicken) to search across every SKU in that category and return each store's single cheapest one — use category when the user names a staple ('rice', 'chicken') rather than a specific product. For 'cheapest near me / near <place>', pass latitude+longitude (geocode the place yourself; don't ask for coordinates) with an optional radius_km. PriceCatcher samples only a few SKUs per store each week, so a narrow geo/chain/SKU filter is often empty — when that happens the query AUTO-WIDENS (drops chain, expands the radius, then falls back to district/state/national) and reports how far in `widened`+`widen_note`: surface that caveat instead of claiming a store has no stock.",
+			"Return up to 10 premises with the lowest price in the latest published week, cheapest first. Anchor EITHER on a numeric item_code (one SKU — call search_items first to resolve a name) OR on a category name (e.g. 'BERAS' for rice, 'AYAM' for chicken) to search across every SKU in that category and return each store's single cheapest one — use category when the user names a staple ('rice', 'chicken') rather than a specific product. For 'cheapest near me / near <place>', pass latitude+longitude (geocode the place yourself; don't ask for coordinates) with an optional radius_km. PriceCatcher samples only a few SKUs per store each week, so a narrow geo/chain/SKU filter is often empty — when that happens the query AUTO-WIDENS (drops chain, expands the radius, then falls back to district/state/national) and reports how far in `widened`+`widen_note`: surface that caveat instead of claiming a store has no stock. " +
+			UNIT_NOTE +
+			' In category mode the rows can be different SKUs with different units; in item mode unit is also given at the top level.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -229,7 +274,7 @@ const TOOL_DEFS: ToolDef[] = [
 					type: 'string',
 					maxLength: 64,
 					description:
-						"item_category slug to search across all its SKUs (e.g. 'BERAS', 'AYAM'). Returns each store's single cheapest SKU. Use instead of item_code for staple categories.",
+						"item_category name to search across all its SKUs (e.g. 'BERAS', 'AYAM'); letter case is ignored. Returns each store's single cheapest SKU. Use instead of item_code for staple categories.",
 				},
 				latitude: {
 					type: 'number',
@@ -254,7 +299,7 @@ const TOOL_DEFS: ToolDef[] = [
 				chain: {
 					type: 'string',
 					maxLength: 64,
-					description: "Exact chain name — e.g. 'AEON', 'MYDIN', 'LOTUS'S'.",
+					description: "Chain name — e.g. 'AEON', 'MYDIN', 'LOTUS'. Matched case-insensitively against the chain list.",
 				},
 				chain_type: {
 					type: 'string',
@@ -305,7 +350,7 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'nearby_premises',
 		description:
-			"Find premises within a geographic radius of a coordinate. Up to 25 premises sorted by distance. Use when the user gives a location or asks 'shops near me'. Chain with find_cheapest for price checks at specific premises.",
+			"Find premises within a geographic radius of a coordinate. Up to 25 premises sorted by distance. Use when the user gives a location or asks 'shops near me'.",
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -337,7 +382,8 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'compare_prices',
 		description:
-			"Compare one item's latest published weekly price across national / state / district / chain / urbanisation dimensions in a single call. Use for 'is this a good price' or 'how does X compare across states'. Resolve names to ids/slugs via the `manamurah://catalogue/items` and `manamurah://catalogue/states` resources.",
+			"Compare one item's latest published weekly price across national / state / district / chain / urbanisation dimensions in a single call. Use for 'is this a good price' or 'how does X compare across states'. Resolve names to ids/slugs via the `manamurah://catalogue/items` and `manamurah://catalogue/states` resources. " +
+			UNIT_NOTE_ONE_ITEM,
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -373,7 +419,8 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'price_change',
 		description:
-			"Compare one item's latest published week to its price 1/3/6/12 months ago at any rollup scope (national / state / district / chain / urbanisation / region / chain_group). Returns current_week, comparison_week, absolute_change, pct_change, and direction (up/down/stable). Use for 'how much has X changed' questions. scope='chain_group' rolls premises up by storefront type — slug values 'supermarket', 'kedai-runcit', 'pasar' — and resolves on the monthly index (no period flag needed).",
+			"Compare one item's latest published week to its price 1/3/6/12 months ago at any rollup scope (national / state / district / chain / urbanisation / region / chain_group). Returns current_week, comparison_week, absolute_change, pct_change, and direction (up/down/stable). Use for 'how much has X changed' questions. scope='chain_group' rolls premises up by storefront type — slug values 'supermarket', 'kedai-runcit', 'pasar' — and resolves on the monthly index (no period flag needed). " +
+			UNIT_NOTE_ONE_ITEM,
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -393,14 +440,15 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'top_movers',
 		description:
-			"The items that moved most in price in the latest published week vs the week before (or month vs prev month with period='monthly'). Returns top N risers and fallers sorted by absolute percentage change. Use for 'what went up/down recently' or 'biggest price changes'. The scope filters (state / region / chain_group) are mutually exclusive — pass at most one. chain_group requires period='monthly' (storefront-type rollups only exist in the monthly index).",
+			"The items that moved most in price in the latest published week vs the week before (or month vs prev month with period='monthly'). Returns top N risers and fallers sorted by absolute percentage change. Use for 'what went up/down recently' or 'biggest price changes'. The scope filters (state / region / chain_group) are mutually exclusive — pass at most one. chain_group requires period='monthly' (storefront-type rollups only exist in the monthly index). " +
+			UNIT_NOTE,
 		inputSchema: {
 			type: 'object',
 			properties: {
 				category: {
 					type: 'string',
 					maxLength: 64,
-					description: 'Optional item_category filter.',
+					description: CATEGORY_HINT,
 				},
 				state: {
 					type: 'string',
@@ -448,7 +496,8 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'basket_watch',
 		description:
-			"Track total cost for a 1–20 item basket over 1/3/6/12 months at any rollup scope (national / state / district / chain / urbanisation / region / chain_group). Returns current_total, comparison_total, pct_change, and per-item breakdown. Items missing from either week are listed as missing_items and excluded from totals (no silent zero-fill). scope='chain_group' rolls premises up by storefront type — slug values 'supermarket', 'kedai-runcit', 'pasar' — and resolves on the monthly index.",
+			"Track total cost for a 1–20 item basket over 1/3/6/12 months at any rollup scope (national / state / district / chain / urbanisation / region / chain_group). Returns current_total, comparison_total, pct_change, and per-item breakdown. Items missing from either week are listed as missing_items and excluded from totals (no silent zero-fill). scope='chain_group' rolls premises up by storefront type — slug values 'supermarket', 'kedai-runcit', 'pasar' — and resolves on the monthly index. " +
+			UNIT_NOTE,
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -470,7 +519,8 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'chain_mom_movers',
 		description:
-			"Find the biggest month-over-month price movers within a chain (or across all chains). Returns top risers and fallers with MoM and YoY per row, plus the premise_count backing each average. Use for 'what's up at AEON this month', 'biggest monthly movers at MYDIN', or 'which DAGING items rose most across hypermarkets'. For week-over-week use top_movers (period='weekly'); for one item's full history use price_history.",
+			"Find the biggest month-over-month price movers within a chain (or across all chains). Returns top risers and fallers with MoM and YoY per row, plus the premise_count backing each average. Use for 'what's up at AEON this month', 'biggest monthly movers at MYDIN', or 'which DAGING items rose most across hypermarkets'. For week-over-week use top_movers (period='weekly'); for one item's full history use price_history. " +
+			UNIT_NOTE,
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -478,7 +528,7 @@ const TOOL_DEFS: ToolDef[] = [
 					type: 'string',
 					maxLength: 64,
 					description:
-						"Restrict to one chain — e.g. 'AEON', 'MYDIN', 'LOTUS'S'. Omit to rank movers across all chains; each row then carries its own chain field.",
+						"Restrict to one chain — e.g. 'AEON', 'MYDIN', 'LOTUS'. Omit to rank movers across all chains; each row then carries its own chain field.",
 				},
 				chain_type: {
 					type: 'string',
@@ -489,7 +539,7 @@ const TOOL_DEFS: ToolDef[] = [
 				category: {
 					type: 'string',
 					maxLength: 64,
-					description: 'Optional item_category filter.',
+					description: CATEGORY_HINT,
 				},
 				limit: { type: 'integer', minimum: 1, maximum: 20 },
 				min_premises: {
@@ -505,7 +555,8 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'region_gap',
 		description:
-			"Rank items by Semenanjung vs Borneo regional price gap. Returns top N items where Borneo is pricier (positive gap) and top N where Semenanjung is pricier (negative gap), in one round-trip. Built on the region monthly/weekly rollup. Use for surfacing regional disparities ('what items are notably more expensive in Borneo this month?') without double-querying scope='region' and diffing client-side. Tunable: `category` filter, `period` (monthly default), `limit`, `min_pct` to ignore parity-grade gaps.",
+			"Rank items by Semenanjung vs Borneo regional price gap. Returns top N items where Borneo is pricier (positive gap) and top N where Semenanjung is pricier (negative gap), in one round-trip. Built on the region monthly/weekly rollup. Use for surfacing regional disparities ('what items are notably more expensive in Borneo this month?') without double-querying scope='region' and diffing client-side. Tunable: `category` filter, `period` (monthly default), `limit`, `min_pct` to ignore parity-grade gaps. " +
+			UNIT_NOTE,
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -513,7 +564,7 @@ const TOOL_DEFS: ToolDef[] = [
 					type: 'string',
 					maxLength: 64,
 					description:
-						"Optional item_category filter. Examples: 'BUAH-BUAHAN', 'SAYUR-SAYURAN', 'DAGING', 'IKAN-IKAN'. Case-sensitive.",
+						"Optional item_category filter. Examples: 'BUAH-BUAHAN', 'SAYUR-SAYURAN', 'DAGING', 'BAHAN LAUT'. Letter case is ignored.",
 				},
 				period: {
 					type: 'string',
@@ -637,7 +688,7 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'fama_top_movers',
 		description:
-			"Daily-cadence movers per FAMA price level — daily counterpart to top_movers, separable by level so callers can ask 'what jumped at the farm-gate' (level='LADANG') distinctly from 'what jumped at retail' (level='RUNCIT'). The comparison is anchored on the latest available date in the index (often 2-4 days behind today due to FAMA's publishing lag), not on today; days_actual echoes the realised gap. Items lacking either anchor or comparison observation are excluded — no zero-fill. Graded items (eggs) are compared like for like: both prices are means of the grades reported on both dates, named in gred. At grain='national' each row carries states_current and states_comparison, the number of states FAMA published a price for on each date (0 when it publishes only the national figure for that item). FAMA's national figure averages whichever markets reported, so a move resting on fewer than 5 states on either date, or on a changed count, can be a change of sample rather than of price; manamurah.com does not quote those. A row's page is https://manamurah.com/fama/<item_slug>-<item_id>. LADANG coverage is the patchiest — expect shorter lists at level='LADANG' even with min_pct lowered. grain='daerah' is unsupported (sparse coverage).",
+			"Daily-cadence movers per FAMA price level — daily counterpart to top_movers, separable by level so callers can ask 'what jumped at the farm-gate' (level='LADANG') distinctly from 'what jumped at retail' (level='RUNCIT'). The comparison is anchored on the latest available date in the index (often 2-4 days behind today due to FAMA's publishing lag), not on today; days_actual echoes the realised gap. Items lacking either anchor or comparison observation are excluded — no zero-fill. Graded items (eggs) are compared like for like: both prices are means of the grades reported on both dates, named in gred. At grain='national' each row carries states_current and states_comparison, the number of states FAMA published a price for on each date (0 when it publishes only the national figure for that item). FAMA's national figure averages whichever markets reported, so part of a move can be a change of sample rather than of price. Each national row's comparable is true when at least 5 states reported on both dates, the rule manamurah.com uses before it quotes a national move; false otherwise; null when the state counts are unknown. A warning line counts the returned rows that are not comparable. A row's page is https://manamurah.com/fama/<item_slug>-<item_id>. LADANG coverage is the patchiest — expect shorter lists at level='LADANG' even with min_pct lowered. grain='daerah' is unsupported (sparse coverage).",
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -732,6 +783,39 @@ const TOOLS: MCPTool[] = TOOL_DEFS.map((t) => ({
 }));
 
 const TOOL_BY_NAME: Map<string, MCPTool> = new Map(TOOLS.map((t) => [t.name, t]));
+
+// ---------------------------------------------------------------------
+// Chain / category canonicalisation. Upstream matches these exactly, so
+// "Lotus's" or "bahan laut" would silently return nothing. Compare on a
+// loose key (upper case, a trailing 'S and apostrophes and spaces removed)
+// and substitute only on a UNIQUE catalogue match; anything else passes
+// through unchanged, so a name missing from the bundled catalogue (built
+// 2026-05-23) is never refused.
+// ---------------------------------------------------------------------
+
+function nameKey(s: string): string {
+	return s.toUpperCase().trim().replace(/['’`]S\b/g, '').replace(/['’`\s]+/g, '');
+}
+
+function nameIndex(names: readonly string[]): { exact: Set<string>; byKey: Map<string, Set<string>> } {
+	const byKey = new Map<string, Set<string>>();
+	for (const n of names) {
+		const k = nameKey(n);
+		const set = byKey.get(k) ?? new Set<string>();
+		set.add(n);
+		byKey.set(k, set);
+	}
+	return { exact: new Set(names), byKey };
+}
+
+const CHAIN_NAMES = nameIndex(CHAINS.map((c) => c.chain));
+const CATEGORY_NAMES = nameIndex(CATEGORIES.map((c) => c.category));
+
+function canonicalName(value: unknown, names: ReturnType<typeof nameIndex>): unknown {
+	if (typeof value !== 'string' || names.exact.has(value)) return value;
+	const hits = names.byKey.get(nameKey(value));
+	return hits && hits.size === 1 ? [...hits][0] : value;
+}
 
 // ---------------------------------------------------------------------
 // MCP handlers
@@ -935,6 +1019,11 @@ async function handleToolCall(
 		return toolResult(request, toolError(`Invalid arguments for ${tool.name}: ${checked.message}`));
 	}
 	const args = checked.args;
+	if ('chain' in args) args.chain = canonicalName(args.chain, CHAIN_NAMES);
+	if (args.scope === 'chain' && 'scope_value' in args) {
+		args.scope_value = canonicalName(args.scope_value, CHAIN_NAMES);
+	}
+	if ('category' in args) args.category = canonicalName(args.category, CATEGORY_NAMES);
 
 	// find_cheapest anchors on EITHER item_code OR category. This used to be a
 	// top-level `anyOf` in the input_schema, but that shape 400s the Anthropic
@@ -944,7 +1033,7 @@ async function handleToolCall(
 		return toolResult(
 			request,
 			toolError(
-				"find_cheapest requires either 'item_code' (a specific SKU from search_items) or 'category' (an item_category slug like 'BERAS')."
+				"find_cheapest requires either 'item_code' (a specific SKU from search_items) or 'category' (an item_category name like 'BERAS')."
 			)
 		);
 	}
@@ -964,6 +1053,34 @@ async function handleToolCall(
 		content: [{ type: 'text', text: JSON.stringify(res.data, null, 2) }],
 		structuredContent: res.data,
 	});
+}
+
+/**
+ * RPC method names that may be stored in telemetry as themselves: the
+ * methods handleMCP answers plus the two notifications clients send.
+ * Anything else is caller text and is stored as '<other>' (or
+ * 'notifications/<other>'), so the method field never holds caller text
+ * and a caller cannot pass as one of the '<http_*>' refusal labels.
+ */
+const KNOWN_METHODS: ReadonlySet<string> = new Set([
+	'initialize',
+	'tools/list',
+	'tools/call',
+	'prompts/list',
+	'prompts/get',
+	'completion/complete',
+	'resources/list',
+	'resources/read',
+	'resources/templates/list',
+	'ping',
+	'notifications/initialized',
+	'notifications/cancelled',
+]);
+
+function methodLabel(m: unknown): string {
+	if (typeof m !== 'string') return '<other>';
+	if (KNOWN_METHODS.has(m)) return m;
+	return m.startsWith('notifications/') ? 'notifications/<other>' : '<other>';
 }
 
 async function handleMCP(
@@ -1047,6 +1164,35 @@ const ALLOWED_ORIGIN_HOSTS: ReadonlySet<string> = new Set([
 ]);
 const LOCAL_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+/**
+ * Telemetry class for a refused Origin, from a fixed list; the header itself
+ * never reaches telemetry.
+ *   known-host  an allowlisted host or a subdomain of one (wrong scheme, or a
+ *               subdomain not on the list)
+ *   localhost   a local host on a scheme other than http(s)
+ *   extension   a browser extension origin (chrome-extension:, moz-extension:, ...)
+ *   null        the opaque origin "null" (sandboxed frame, file:)
+ *   invalid     not a parseable origin
+ *   other       anything else
+ */
+type OriginClass = 'known-host' | 'localhost' | 'extension' | 'null' | 'invalid' | 'other';
+
+function originClass(origin: string): OriginClass {
+	if (origin === 'null') return 'null';
+	let u: URL;
+	try {
+		u = new URL(origin);
+	} catch {
+		return 'invalid';
+	}
+	if (u.protocol.endsWith('-extension:')) return 'extension';
+	if (LOCAL_HOSTS.has(u.hostname)) return 'localhost';
+	for (const h of ALLOWED_ORIGIN_HOSTS) {
+		if (u.hostname === h || u.hostname.endsWith(`.${h}`)) return 'known-host';
+	}
+	return 'other';
+}
+
 function isAllowedOrigin(origin: string | null): boolean {
 	if (origin === null) return true;
 	let u: URL;
@@ -1087,16 +1233,25 @@ export default {
 
 		// MCP JSON-RPC endpoint
 		if (path === '/mcp' || path === '/mcp/') {
-			if (!isAllowedOrigin(request.headers.get('origin'))) {
+			const userAgent = request.headers.get('user-agent');
+			// Refusals below are recorded so a legitimate client locked out by
+			// these checks shows up in manamurah_mcp (the Worker has no logs).
+			// Only values from fixed lists are stored: no user agent, Origin or
+			// header text.
+			const refused = (method: string, extra: Partial<McpTelemetryPoint> = {}) =>
+				recordMcp(env.WAE, { method, ok: false, errorCode: -32600, latencyMs: 0, ...extra });
+			const origin = request.headers.get('origin');
+			if (!isAllowedOrigin(origin)) {
+				refused('<http_403_origin>', { clientName: originClass(origin ?? '') });
 				return rpcErrorResponse(403, -32600, 'Origin not allowed');
 			}
 			if (request.method !== 'POST') {
+				refused('<http_405>');
 				return new Response('Method not allowed', {
 					status: 405,
 					headers: CORS_HEADERS,
 				});
 			}
-			const userAgent = request.headers.get('user-agent');
 			let body: MCPRequest;
 			try {
 				body = (await request.json()) as MCPRequest;
@@ -1130,10 +1285,11 @@ export default {
 				body?.method !== 'initialize' &&
 				!ACCEPTED_PROTOCOL_HEADERS.has(protoHeader)
 			) {
+				refused('<http_400_version>', { clientVersion: protocolClass(protoHeader) });
 				return rpcErrorResponse(
 					400,
 					-32600,
-					`Unsupported MCP-Protocol-Version '${protoHeader.slice(0, 32)}'. Supported: ${[...ACCEPTED_PROTOCOL_HEADERS].join(', ')}.`
+					`Unsupported MCP-Protocol-Version '${protoHeader.slice(0, 32)}'. Supported: ${[...SUPPORTED_PROTOCOL_VERSIONS].join(', ')}.`
 				);
 			}
 			const meta: CallMeta = {};
@@ -1150,7 +1306,7 @@ export default {
 				body?.id === null;
 			if (isNotification) {
 				recordMcp(env.WAE, {
-					method: body?.method ?? '-',
+					method: methodLabel(body?.method),
 					ok: true,
 					userAgent,
 					latencyMs: Date.now() - startedAt
@@ -1158,13 +1314,12 @@ export default {
 				return new Response(null, { status: 202, headers: CORS_HEADERS });
 			}
 
-			// Opaque caller key: SHA-256 of the edge IP + Mcp-Session-Id (first
-			// 16 hex). Keys the limiters below and is sent upstream as
-			// x-mcp-caller (contract in upstream.ts). The raw IP never leaves.
-			const caller = await callerHash(
-				request.headers.get('cf-connecting-ip') ?? '',
-				request.headers.get('mcp-session-id') ?? ''
-			);
+			// Opaque caller key: SHA-256 of the edge IP's bucket (IPv4 whole,
+			// IPv6 /64) + Mcp-Session-Id (first 16 hex). Keys the limiters below
+			// and is sent upstream as x-mcp-caller (contract in upstream.ts).
+			// The raw IP never leaves.
+			const ipPart = ipBucket(request.headers.get('cf-connecting-ip'));
+			const caller = await callerHash(ipPart, request.headers.get('mcp-session-id') ?? '');
 
 			// Rate-limit completion/complete (highest-volume, in-memory method —
 			// the upstream limit never sees it). Native CF binding, keyed on the
@@ -1204,20 +1359,28 @@ export default {
 			let response: MCPResponse;
 			const isToolCall = body?.method === 'tools/call';
 			let tripped = 0; // retry hint in seconds; 0 = not limited
+			let trippedTier = ''; // which limiter tripped, for telemetry only
 			if (isToolCall) {
 				// Per-IP tier: the session id is client-chosen, so (ip|session)
 				// alone can be rotated. Keyed on a hash, never the raw IP; set
 				// well above one caller's share so a shared vendor egress IP
 				// (many connector users) is not throttled as one person.
-				const ipKey = `ip:${await callerHash(request.headers.get('cf-connecting-ip') ?? '', '')}`;
-				if (!(await underLimit(env.TOOL_CALLER_RL, caller))) tripped = CALLER_RL_PERIOD_S;
-				else if (!(await underLimit(env.TOOL_IP_RL, ipKey))) tripped = IP_RL_PERIOD_S;
-				else if (!(await underLimit(env.TOOL_GLOBAL_RL, 'global'))) tripped = GLOBAL_RL_PERIOD_S;
+				const ipKey = `ip:${await callerHash(ipPart, '')}`;
+				if (!(await underLimit(env.TOOL_CALLER_RL, caller))) {
+					tripped = CALLER_RL_PERIOD_S;
+					trippedTier = 'caller';
+				} else if (!(await underLimit(env.TOOL_IP_RL, ipKey))) {
+					tripped = IP_RL_PERIOD_S;
+					trippedTier = 'ip';
+				} else if (!(await underLimit(env.TOOL_GLOBAL_RL, 'global'))) {
+					tripped = GLOBAL_RL_PERIOD_S;
+					trippedTier = 'global';
+				}
 			}
 			if (tripped) {
 				const toolName = (body.params as { name?: unknown } | undefined)?.name;
 				if (typeof toolName === 'string' && TOOL_BY_NAME.has(toolName)) meta.tool = toolName;
-				meta.toolError = 'rate_limited';
+				meta.toolError = `rate_limited_${trippedTier}`;
 				response = {
 					jsonrpc: '2.0',
 					id: body.id,
@@ -1247,7 +1410,7 @@ export default {
 			// 100% on every other method.
 			if (!isCompletion || Math.random() < 0.1) {
 				recordMcp(env.WAE, {
-					method: body?.method,
+					method: methodLabel(body?.method),
 					tool: meta.tool,
 					resource: meta.resource,
 					prompt: meta.prompt,
@@ -1331,7 +1494,10 @@ export default {
 					data_source: 'https://data.gov.my PriceCatcher',
 					data_license: 'Open Data Licence (Malaysia)',
 					auth: 'none — public read-only',
-					rate_limit: 'tools/call: 30 per 10 s per caller, 300 per 60 s per address, plus a global cap',
+					privacy: 'https://manamurah.com/privacy',
+					terms: 'https://manamurah.com/terms',
+					support: 'mailto:admin@manamurah.com',
+					rate_limit: RATE_LIMIT_TEXT,
 					tool_count: TOOLS.length,
 					resource_count: RESOURCES.length,
 					prompt_count: PROMPTS.length,
@@ -1357,7 +1523,10 @@ export default {
 
 				// Discovery
 				homepage: 'https://manamurah.com',
-				documentation: 'https://mcp.manamurah.com/',
+				documentation: 'https://github.com/manamurah/mcp-server#readme',
+				privacy: 'https://manamurah.com/privacy',
+				terms: 'https://manamurah.com/terms',
+				support: 'mailto:admin@manamurah.com',
 				changelog: 'https://mcp.manamurah.com/changelog',
 				icon: 'https://manamurah.com/apple-touch-icon.png',
 
@@ -1398,8 +1567,7 @@ export default {
 				upstream: baseUrl,
 
 				// Operational
-				rate_limit:
-					'tools/call: 30 per 10 s per caller (IP + Mcp-Session-Id), 300 per 60 s per IP, plus a global cap; a limited call returns isError with a retry hint',
+				rate_limit: `${RATE_LIMIT_TEXT}; a limited call returns isError with a retry hint`,
 				auth: 'none — public read-only',
 			});
 		}

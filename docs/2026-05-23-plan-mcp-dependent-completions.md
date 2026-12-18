@@ -6,7 +6,7 @@
 
 **Architecture:** Two independently-shippable phases. **Phase 1 (rails, → 2.11.0):** honest protocol negotiation in `handleInitialize` + stateless self-gating in `handleCompletion` (honour `context.arguments` whenever present + well-formed; ignore when absent) — no completion-result change, only the negotiation surface moves. **Phase 2 (consumer, → 2.12.0):** embed a `DISTRICTS` dataset and add an optional `daerah` arg to the existing `cari-termurah` prompt with a context-aware completer; bare canonical district names only (insert-verbatim invariant); global de-duped fallback when no `negeri`.
 
-**Tech Stack:** TypeScript on Cloudflare Workers (no framework); tests via `node --import tsx --test` (`pnpm test`); typecheck `npm run build` (`tsc --noEmit`); deploy `npm run deploy` (`wrangler deploy`, manual, no CI). Embed pipeline: data-repo `scripts/export_catalogue.sql` (run on AGALLM) → MCP `scripts/gen-catalogue.mjs` → `src/generated/catalogue.ts`.
+**Tech Stack:** TypeScript on Cloudflare Workers (no framework); tests via `node --import tsx --test` (`pnpm test`); typecheck `npm run build` (`tsc --noEmit`); deploy `npm run deploy` (`wrangler deploy`, manual, no CI). Embed pipeline: data-repo `scripts/export_catalogue.sql` (run on the data host) → MCP `scripts/gen-catalogue.mjs` → `src/generated/catalogue.ts`.
 
 **Source of truth:** the approved spec at `docs/2026-05-23-spec-mcp-dependent-completions.md`. Read it first.
 
@@ -412,7 +412,7 @@ Deploy is **out of scope for this commit** — Phase 1's ship gate is the live-c
 
 > **Implementation note reconciling with spec §3.2a.** The spec pins the search gazetteer as the authoritative district source, with `prices_district_weekly` for canonical casing + queryability. In the data repo the gazetteer is itself **built from** `prices_district_weekly` (`scripts/build_search_gazetteer.py`), so the distinct `(state, district)` pairs in `prices_district_weekly` (within the recent-active window) ARE the authoritative, canonically-cased, queryable set — they are exactly the districts `find_cheapest` can filter on. This plan therefore sources `DISTRICTS` directly from `prices_district_weekly` in `export_catalogue.sql`, collapsing the gazetteer+prices merge to a single source with no loss of fidelity. **Flag for the bundle reviewer:** if you want the gazetteer's curated set to take precedence (e.g. to exclude districts the gazetteer deliberately drops), say so and Task 6 becomes a gazetteer×prices merge instead.
 
-### Task 6: Emit `districts` into the catalogue (data repo, run on AGALLM)
+### Task 6: Emit `districts` into the catalogue (data repo, run on the data host)
 
 **Files:**
 - Modify: `manamurah-data-2026/scripts/export_catalogue.sql` (add a `districts` key).
@@ -437,11 +437,11 @@ Add a `districts` member to the top-level `JSON_OBJECT` the script emits — dis
 ),
 ```
 
-(Match the exact column names against the live `prices_district_weekly` schema — `DESCRIBE prices_district_weekly;` on AGALLM. If `state`/`district` differ, adjust.)
+(Match the exact column names against the live `prices_district_weekly` schema — `DESCRIBE prices_district_weekly;` on the data host. If `state`/`district` differ, adjust.)
 
-- [ ] **Step 2: Regenerate `catalogue.json` on AGALLM**
+- [ ] **Step 2: Regenerate `catalogue.json` on the data host**
 
-This requires the DB (AGALLM, `172.20.100.212`). Per the spec, run the export there (laptop scans time out). Confirm reachability first: `nc -z 172.20.100.212 22`. Run the export per the SQL header's "WHERE TO RUN" instructions to overwrite `scripts/catalogue.json`.
+This requires the DB on the data host. Per the spec, run the export there (laptop scans time out). Confirm the host is reachable first. Run the export per the SQL header's "WHERE TO RUN" instructions to overwrite `scripts/catalogue.json`.
 
 - [ ] **Step 3: Verify districts landed**
 
@@ -452,9 +452,12 @@ Expected: a non-empty list of `{state, district}` objects (~150-175), e.g. `{"st
 
 `catalogue.json` is untracked/regenerable by repo convention — commit only the SQL change:
 
+Set `DATA_REPO` to your checkout of the data repo first.
+
 ```bash
-git -C /Users/azmi/Documents/_cloudstation_bugati/DB/DOSM/manamurah-data-2026 add scripts/export_catalogue.sql
-git -C /Users/azmi/Documents/_cloudstation_bugati/DB/DOSM/manamurah-data-2026 commit -m "feat(catalogue): emit recent-active districts for MCP DISTRICTS embed"
+DATA_REPO="/path/to/your/data-repo"
+git -C "$DATA_REPO" add scripts/export_catalogue.sql
+git -C "$DATA_REPO" commit -m "feat(catalogue): emit recent-active districts for MCP DISTRICTS embed"
 ```
 
 ---
@@ -848,4 +851,4 @@ Deploy + live-client revalidation per spec §6: after `npm run deploy`, verify o
 
 **Type consistency:** `CompletionContext { arguments: Record<string,string> }` and `Completer = (partial, ctx?) => string[]` (existing, mcp-types.ts:103-109); `CatalogueDistrict { state, district }` (Task 7) used identically in `gen-catalogue.mjs`, `districtIndex`, and tests; `sanitiseContext` return contract (`'malformed' | undefined | CompletionContext`) consumed exactly in `handleCompletion`. Consistent.
 
-**Known cross-task dependency:** Tasks 8-10 need the regenerated `DISTRICTS` from Tasks 6-7, which require AGALLM. If the DB is unreachable, Tasks 6-7 block; Phase 1 (Tasks 1-5) is fully DB-independent and can ship alone.
+**Known cross-task dependency:** Tasks 8-10 need the regenerated `DISTRICTS` from Tasks 6-7, which require the data host. If the DB is unreachable, Tasks 6-7 block; Phase 1 (Tasks 1-5) is fully DB-independent and can ship alone.

@@ -14,6 +14,68 @@ export const CHANGELOG_MARKDOWN = `# Changelog
 All notable changes to \`manamurah-mcp-server\` are documented here.
 The project follows [semver](https://semver.org).
 
+## [2.15.1] — 2026-12-18
+
+### Fixed
+
+- **Chain and category names.** Tool descriptions now give only examples
+  that exist in the data (\`LOTUS\`, \`BAHAN LAUT\`; not \`LOTUS'S\` or
+  \`IKAN-IKAN\`). \`chain\`, \`scope_value\` when \`scope='chain'\`, and
+  \`category\` are matched against the bundled catalogue ignoring case,
+  apostrophes, a trailing 's and spaces, and replaced by the catalogue
+  name on a unique match ("Lotus's" → \`LOTUS\`, "bahan laut" →
+  \`BAHAN LAUT\`). Names not in the catalogue pass through unchanged.
+  Removed two untrue lines (nearby_premises "chain with find_cheapest for
+  specific premises"; "fuzzy search" on the items resource).
+- **Enum values** that differ from exactly one allowed value only in case,
+  \`-\`, \`_\` or spaces are accepted as that value (\`wet-market\` →
+  \`WET_MARKET\`, \`runcit\` → \`RUNCIT\`, \`kedai_runcit\` → \`kedai-runcit\`).
+  An empty optional text argument counts as absent; an empty number or
+  enum argument is still refused.
+- **IPv6 rate-limit keys.** The per-address \`tools/call\` limit and the
+  caller key use an IPv6 address's /64 (IPv4 unchanged; IPv4-mapped IPv6
+  counts as the IPv4), so one IPv6 host no longer gets a fresh bucket per
+  address.
+- **State hint.** The \`state\` description no longer says "Case-sensitive":
+  manamurah.com matches a state name ignoring letter case and outer
+  spaces; other spellings find nothing.
+- **Descriptions match manamurah.com.** Every \`category\` parameter says
+  letter case is ignored (manamurah.com upper-cases it) and calls it an
+  item_category name, not a slug. Tools that return item prices say they
+  carry \`unit\`, the pack size the price is for. \`fama_top_movers\`
+  describes \`comparable\`: true when at least 5 states reported on both
+  dates, the rule manamurah.com uses before it quotes a national move
+  (replacing "or on a changed count").
+- **Telemetry method labels.** A JSON-RPC method the server does not
+  answer is recorded as \`<other>\` (or \`notifications/<other>\`), never as
+  the caller's text, so the method field never holds caller text and a
+  request cannot pass as a refusal label.
+- **Rate-limit telemetry.** A limited \`tools/call\` records which limit
+  tripped (\`rate_limited_caller\`, \`rate_limited_ip\` or
+  \`rate_limited_global\`) instead of one \`rate_limited\` class.
+
+### Added
+
+- **Refusal telemetry.** 403 (Origin), 405 (method) and 400
+  (MCP-Protocol-Version) refusals each write one \`manamurah_mcp\` datapoint
+  that holds only values from fixed lists: the Origin's class
+  (\`known-host\`, \`localhost\`, \`extension\`, \`null\`, \`invalid\`, \`other\`), or
+  the rejected MCP-Protocol-Version when it is a published revision, else a
+  class (\`newer-date\`, \`older-date\`, \`other-date\`, \`empty\`, \`invalid\`). No
+  user agent, Origin or header text is stored.
+- **Manifest links.** \`documentation\` points at the GitHub README; the root
+  manifest and the server card \`_meta\` carry \`privacy\`, \`terms\` and
+  \`support\`.
+
+### Docs
+
+- README: 15 tools (12 KPDN + 3 FAMA) with \`chain_mom_movers\` listed;
+  claude.ai / Claude Desktop / mobile custom-connector steps; the Origin
+  allowlist instead of "CORS-open"; a Troubleshooting table; private links
+  removed.
+- README, the root manifest and the server card describe the \`tools/call\`
+  limits as approximate and counted per Cloudflare location, not as caps.
+
 ## [2.15.0] — 2026-12-15
 
 ### Added
@@ -272,9 +334,8 @@ All additive — \`item_code\`-only calls are unchanged (the input now accepts
 
 ### Notes
 
-- **Upstream contract** is defined by the SK MR
-  [agagroup/apps/manamurah_20240322!6](https://gitlab.com/agagroup/apps/manamurah_20240322/-/merge_requests/6)
-  — this Worker just advertises the schema; the SK API enforces it.
+- **Upstream contract** is defined by the manamurah.com API — this
+  Worker just advertises the schema; the site's API enforces it.
 
 ### Changed
 

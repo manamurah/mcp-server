@@ -30,7 +30,7 @@ export const RESOURCES: readonly MCPResource[] = [
 		name: 'items',
 		title: 'Item catalogue',
 		description:
-			'All currently-active PriceCatcher items (observed in the last 12 months): code, Malay name, English name, unit, category. No prices — use the price tools. Discontinued items are excluded; for Chinese/Tamil names, aliases, or fuzzy search, call search_items.',
+			'All currently-active PriceCatcher items (observed in the last 12 months): code, Malay name, English name, unit, category. No prices — use the price tools. Discontinued items are excluded; for Chinese/Tamil names or aliases, call search_items.',
 		mimeType: 'application/json',
 		kind: 'embedded',
 	},

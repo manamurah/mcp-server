@@ -9,20 +9,31 @@
  * implicitly on first write.
  *
  * Privacy: tool *arguments* and *response payloads* are never recorded.
- * Only the tool name, outcome, latency, coarse error class, the calling
- * client (from `initialize`), and the User-Agent are captured.
+ * Only the method label, tool name, outcome, latency, coarse error class,
+ * the calling client name and version (from `initialize`), the User-Agent,
+ * and the resolved resource, prompt and completion-ref names are captured.
  *
  * Schema (WAE SQL exposes blobs/doubles 1-indexed):
  *
  *   index1            tool name (tools/call) or method otherwise  [GROUP BY key]
  *   blob1  method     'initialize' | 'tools/list' | 'tools/call' | 'ping' |
- *                     'prompts/list' | 'resources/list' | '<parse_error>' | other
+ *                     'prompts/list' | 'resources/list' | '<parse_error>' |
+ *                     HTTP refusals (2.15.1): '<http_403_origin>' (blob5 = the
+ *                     Origin's class: known-host | localhost | extension | null |
+ *                     invalid | other) | '<http_405>' | '<http_400_version>'
+ *                     (blob6 = the rejected MCP-Protocol-Version if it is a
+ *                     published revision, else newer-date | older-date |
+ *                     other-date | empty | invalid). Any other method is
+ *                     stored as '<other>' or 'notifications/<other>', never
+ *                     the caller's text. Refusal points carry no user agent.
  *   blob2  tool       tool name for tools/call, else '-'
  *   blob3  outcome    'ok' | 'error'
  *   blob4  err_class  '-' | 'parse' | 'method_not_found' | 'invalid_params' |
  *                     'internal' | 'rpc_error' | isError tool results (2.15.0):
  *                     'invalid_args' | 'upstream_unavailable' | 'upstream_429' |
- *                     'upstream_4xx' | 'rate_limited'
+ *                     'upstream_4xx' | 'rate_limited_caller' |
+ *                     'rate_limited_ip' | 'rate_limited_global' (2.15.1;
+ *                     'rate_limited' before)
  *   blob5  client     MCP clientInfo.name from initialize, else '-'
  *   blob6  client_ver MCP clientInfo.version from initialize, else '-'
  *   blob7  user_agent truncated to 128 chars, else '-'
@@ -114,7 +125,7 @@ export function recordMcp(wae: WaeBinding | undefined, p: McpTelemetryPoint): vo
 		wae.writeDataPoint({
 			indexes: [index],
 			blobs: [
-				p.method || '-',
+				trunc(p.method, 64),
 				tool,
 				p.ok ? 'ok' : 'error',
 				p.errorClass ? trunc(p.errorClass, 32) : errClass(p.errorCode),
