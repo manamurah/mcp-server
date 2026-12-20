@@ -8,7 +8,9 @@
  * Cross-repo contract with manamurah.com (hooks.server.js, /api/v2/mcp/* only):
  *   x-mcp-upstream-key: <MCP_UPSTREAM_KEY>   shared secret, same value on both Workers
  *   x-mcp-caller:       <16 hex>             first 16 hex chars of
- *                                            SHA-256("<ipBucket(cf-connecting-ip)>|<Mcp-Session-Id>")
+ *                                            HMAC-SHA-256(key = MCP_UPSTREAM_KEY,
+ *                                            "<ipBucket(cf-connecting-ip)>|<Mcp-Session-Id>"),
+ *                                            plain SHA-256 when the key is unset
  *                                            (IPv4 whole, IPv6 its /64; opaque to the site)
  * Both headers are sent ONLY when MCP_UPSTREAM_KEY is set, so the change is
  * inert until the secret exists on both sides. The raw IP never leaves this
@@ -73,19 +75,37 @@ function expandIpv6(addr: string): string[] | null {
 	return groups.map((x) => x.padStart(4, '0'));
 }
 
-/** Opaque per-caller key: first 16 hex chars of SHA-256(ip|sessionId); pass ipBucket(ip). */
-export async function callerHash(ip: string, sessionId: string): Promise<string> {
-	const digest = await crypto.subtle.digest(
-		'SHA-256',
-		new TextEncoder().encode(`${ip}|${sessionId}`)
-	);
+/**
+ * Opaque per-caller key: first 16 hex chars of HMAC-SHA-256(ip|sessionId)
+ * keyed with `key` (the upstream secret), or of plain SHA-256 when no key is
+ * given; pass ipBucket(ip). Keying stops anyone from recomputing a caller id
+ * from a guessed IP address.
+ */
+export async function callerHash(ip: string, sessionId: string, key?: string): Promise<string> {
+	const data = new TextEncoder().encode(`${ip}|${sessionId}`);
+	let digest: ArrayBuffer;
+	if (key) {
+		const k = await crypto.subtle.importKey(
+			'raw',
+			new TextEncoder().encode(key),
+			{ name: 'HMAC', hash: 'SHA-256' },
+			false,
+			['sign']
+		);
+		digest = await crypto.subtle.sign('HMAC', k, data);
+	} else {
+		digest = await crypto.subtle.digest('SHA-256', data);
+	}
 	let hex = '';
 	for (const b of new Uint8Array(digest)) hex += b.toString(16).padStart(2, '0');
 	return hex.slice(0, 16);
 }
 
+/** Largest request body the MCP endpoint reads (every argument is far smaller). */
+export const MAX_REQUEST_BYTES = 64 * 1024;
+
 /** Read at most `max` bytes of the body; null when it is larger. */
-async function readCapped(resp: Response, max: number): Promise<string | null> {
+export async function readCapped(resp: Request | Response, max: number): Promise<string | null> {
 	const declared = Number(resp.headers.get('content-length'));
 	if (Number.isFinite(declared) && declared > max) {
 		await resp.body?.cancel();

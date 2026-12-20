@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
  * Catalogue generator — reads scripts/catalogue.json (produced by
- * manamurah-data-2026/scripts/export_catalogue.sql, run on the data host) and emits
+ * export_catalogue.sql, run on the data warehouse) and emits
  * src/generated/catalogue.ts: typed, sorted, embedded reference consts plus a
  * provenance header.
  *
  * The embed is the SOLE data source for #1 Resources (resources/read) and #3
  * Completions — zero network at request time (the architecture decision:
  * embed, don't proxy). The recent-active filter is single-sourced upstream in
- * the data repo; this generator only CONSUMES catalogue.json — it does NOT
+ * the data export; this generator only CONSUMES catalogue.json — it does NOT
  * re-derive recency.
  *
  *   Regenerate:  node scripts/gen-catalogue.mjs
@@ -112,7 +112,7 @@ const latestWeekMeta = {
 };
 
 const provenance = {
-	source: String(cat.source ?? 'manamurah-data-2026/scripts/export_catalogue.sql'),
+	source: String(cat.source ?? 'export_catalogue.sql'),
 	generated_at: String(cat.generated_at ?? ''),
 	latest_week: String(cat.latest_week),
 	recent_active_window: String(cat.recent_active_window ?? ''),
@@ -130,7 +130,7 @@ const out = `/**
  * Recency:       ${provenance.recent_active_window}
  *
  * Produced by scripts/gen-catalogue.mjs from scripts/catalogue.json.
- * To refresh: re-run export_catalogue.sql on the data host, copy catalogue.json
+ * To refresh: re-run export_catalogue.sql on the data warehouse, copy catalogue.json
  * into scripts/, then \`node scripts/gen-catalogue.mjs\`. Embedded as the
  * sole data source for #1 Resources + #3 Completions (zero-network).
  */

@@ -30,7 +30,7 @@ export const RESOURCES: readonly MCPResource[] = [
 		name: 'items',
 		title: 'Item catalogue',
 		description:
-			'All currently-active PriceCatcher items (observed in the last 12 months): code, Malay name, English name, unit, category. No prices — use the price tools. Discontinued items are excluded; for Chinese/Tamil names or aliases, call search_items.',
+			'PriceCatcher items observed in the 12 months before the catalogue build week (see manamurah://meta/latest-week): code, Malay name, English name, unit, category. No prices — use the price tools. Discontinued items are excluded; items added since are missing, so call search_items for anything not listed, and for Chinese/Tamil names or aliases.',
 		mimeType: 'application/json',
 		kind: 'embedded',
 	},
@@ -48,7 +48,7 @@ export const RESOURCES: readonly MCPResource[] = [
 		name: 'categories',
 		title: 'Item categories',
 		description:
-			'Item categories among recent-active items, with item counts. Use a value as the `category` filter on search_items.',
+			'Item categories as of the catalogue build week, with item counts. Use a value as the `category` filter on search_items.',
 		mimeType: 'application/json',
 		kind: 'embedded',
 	},
@@ -57,7 +57,7 @@ export const RESOURCES: readonly MCPResource[] = [
 		name: 'chains',
 		title: 'Retail chains',
 		description:
-			'Retail chains and standalone premises observed recently, with premise_count and chain_type, sorted by premise_count. The whole-set companion to the list_chains tool.',
+			'Retail chains and standalone premises as of the catalogue build week, with premise_count and chain_type, sorted by premise_count. The whole-set companion to the list_chains tool.',
 		mimeType: 'application/json',
 		kind: 'embedded',
 	},

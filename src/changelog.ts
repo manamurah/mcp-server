@@ -14,6 +14,67 @@ export const CHANGELOG_MARKDOWN = `# Changelog
 All notable changes to \`manamurah-mcp-server\` are documented here.
 The project follows [semver](https://semver.org).
 
+## [2.16.0] — 2026-12-18
+
+### Added
+
+- **Server instructions.** The \`initialize\` result carries \`instructions\`,
+  a short note on the data sources, resolving a PriceCatcher item with
+  \`search_items\` (FAMA tools take their own \`item_id\`),
+  name matching, quoting dates and premise counts, and \`widen_note\`.
+- **Input checks.** \`weekdate\` and \`month\` arguments have a \`pattern\`
+  in the tool schema and are checked before any upstream call; a malformed
+  value gets a validation error, not an outage message. A FAMA \`item_id\`
+  must be a whole number of 1 or more; it has no upper bound, and the site
+  answers \`no_data\` for an id it has no records for. A non-national \`scope\` without
+  \`scope_value\`, and a FAMA \`grain\` of \`state\` or \`daerah\` without its slug,
+  are refused before the shared limit is spent.
+- **District and scope-value spelling.** \`district\`, and \`scope_value\` for
+  \`scope='district'\`, are matched ignoring case, spaces and \`_\`;
+  \`scope_value\` for \`urbanisation\`, \`region\` and \`chain_group\` also
+  ignores \`-\`. A match is replaced by the canonical value.
+
+### Changed
+
+- **Batches and large bodies.** A JSON-RPC batch (an array), and a JSON body
+  that is not an object (a string, a number, a boolean or \`null\`), are refused
+  with \`-32600\` and HTTP 400 instead of a silent 202, and so is an object
+  that is not a complete envelope: \`jsonrpc\` missing or not the string
+  \`"2.0"\`, \`method\` missing, empty or not a string, or \`id\` present but
+  \`null\` or not a string or a number. A request body over 64 KiB
+  is refused with \`-32600\` and HTTP 413.
+- **Telemetry.** Client name and version keep only letters, digits and
+  \`._ /@()+-\`, and an email-shaped value is stored as \`<email>\`; the user
+  agent loses control characters and \`<>\`. Refusals for oversized bodies, batches and non-object bodies are
+  recorded as \`<http_413>\`, \`<batch>\` and \`<not_object>\`, and a malformed
+  message object as \`<other>\`.
+- **Shared per-location limit.** It is now spent only by calls that passed
+  validation; the per-caller and per-address limits are unchanged.
+- **Caller key.** The opaque caller id is an HMAC keyed with the upstream
+  secret when one is set (plain SHA-256 otherwise).
+- **Tool text.** The text block of a tool result is compact JSON; the
+  \`structuredContent\` is unchanged.
+- **Chain names.** A hyphen is ignored when matching \`chain\` and \`category\`
+  names (\`mari mari\` → \`MARI-MARI\`); the \`chain\` description says names are
+  matched against the bundled chain list.
+- **Prompts and resources.** Prompts tell the model to resolve items with
+  \`search_items\` instead of pointing at an in-context catalogue; the
+  basket prompt no longer asks for premise counts that \`basket_watch\` does
+  not return, and takes both totals from one \`basket_watch\` call with
+  \`months: 1\` instead of also calling \`price_change\`; \`banding-bandar-vs-nasional\` names the \`price_history\` calls
+  that return the premise counts. Catalogue resource descriptions say the
+  lists are as of the catalogue build week and that newer items appear only
+  in \`search_items\`. \`compare_prices\` says to resolve the item with
+  \`search_items\` first.
+- **FAMA freshness.** The FAMA notes no longer say the newest date is a few
+  days old: it can be today, with only some states reported so far, and
+  \`fama_price_history\` no longer names a fixed 1–3 day publishing lag.
+  \`fama_top_movers\` tells callers, at \`grain='national'\`, to quote only rows
+  with \`comparable: true\` (at \`grain='state'\` \`comparable\` is null).
+- **Methodology.** Premise and item counts are stated approximately
+  ("a few thousand premises and several hundred items each week"), in the
+  methodology resource and in the README.
+
 ## [2.15.1] — 2026-12-18
 
 ### Fixed

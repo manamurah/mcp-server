@@ -1,13 +1,13 @@
 /**
  * GENERATED — DO NOT EDIT BY HAND.
  *
- * Source:        manamurah-data-2026/scripts/export_catalogue.sql
+ * Source:        export_catalogue.sql
  * Generated at:  2026-05-23 21:15:19
  * Data week:     2026-05-18
  * Recency:       12 months (prices_weekly.weekdate)
  *
  * Produced by scripts/gen-catalogue.mjs from scripts/catalogue.json.
- * To refresh: re-run export_catalogue.sql on the data host, copy catalogue.json
+ * To refresh: re-run export_catalogue.sql on the data warehouse, copy catalogue.json
  * into scripts/, then `node scripts/gen-catalogue.mjs`. Embedded as the
  * sole data source for #1 Resources + #3 Completions (zero-network).
  */
@@ -21,7 +21,7 @@ import type {
 	CatalogueProvenance,
 } from '../mcp-types.js';
 
-export const PROVENANCE: CatalogueProvenance = {"source":"manamurah-data-2026/scripts/export_catalogue.sql","generated_at":"2026-05-23 21:15:19","latest_week":"2026-05-18","recent_active_window":"12 months (prices_weekly.weekdate)"};
+export const PROVENANCE: CatalogueProvenance = {"source":"export_catalogue.sql","generated_at":"2026-05-23 21:15:19","latest_week":"2026-05-18","recent_active_window":"12 months (prices_weekly.weekdate)"};
 
 /** Data week embedded in every JSON resource payload (envelope-level freshness). */
 export const LATEST_WEEK = "2026-05-18" as const;

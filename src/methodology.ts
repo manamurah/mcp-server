@@ -6,9 +6,8 @@
  * and the Ringkas-lede rule are defined. Consumers:
  *   - #1 Resources serves METHODOLOGY_MD as `manamurah://docs/methodology`.
  *   - #3 Prompts `render` references these consts (does NOT restate them).
- *   - the jin `manamurah-price-analysis` skill is a documented downstream
- *     consumer that should cite these values (reconcile its verdict strings
- *     to VERDICTS below — it historically carried two divergent encodings).
+ *   - downstream analysis tooling is a documented consumer that should cite
+ *     these values (reconcile its verdict strings to VERDICTS below — it historically carried two divergent encodings).
  *
  * A CI tripwire should assert prompt/render text matches these values
  * (see docs/2026-05-22-mcp-build-prerequisites.md §4). Keep METHODOLOGY_MD
@@ -47,7 +46,7 @@ export const RINGKAS = { minWords: 40, maxWords: 60 } as const;
 /** Served verbatim as the `manamurah://docs/methodology` resource (text/markdown). */
 export const METHODOLOGY_MD = `# manamurah methodology & caveats
 
-**Source.** Retail prices are from KPDN PriceCatcher (data.gov.my), ~3,800 premises × ~750 items,
+**Source.** Retail prices are from KPDN PriceCatcher (data.gov.my), a few thousand premises and several hundred items each week,
 collected daily and published as **weekly averages**. FAMA value-chain prices (LADANG/BORONG/RUNCIT)
 are a separate daily dataset covering ~46 fresh items.
 

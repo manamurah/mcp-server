@@ -3,7 +3,7 @@
  *
  * Only the JSON Schema subset the TOOLS catalogue uses is supported: type
  * (string / integer / number / array / boolean), enum, minimum/maximum,
- * minLength/maxLength, items, minItems/maxItems, required and
+ * minLength/maxLength, pattern (strings), items, minItems/maxItems, required and
  * additionalProperties:false. The returned `args` holds ONLY declared
  * properties, so an undeclared parameter (e.g. upstream's `dbg`) can never
  * reach manamurah.com.
@@ -23,6 +23,7 @@ export interface SchemaProp {
 	maximum?: number;
 	minLength?: number;
 	maxLength?: number;
+	pattern?: string;
 	items?: SchemaProp;
 	minItems?: number;
 	maxItems?: number;
@@ -46,10 +47,16 @@ function clip(s: string, n = 40): string {
 
 const NUMERIC = /^\s*-?\d+(\.\d+)?\s*$/;
 
+/** Caller-facing wording for the patterns the catalogue uses. */
+const PATTERN_HINT: Record<string, string> = {
+	'^\\d{4}-\\d{2}-\\d{2}$': "a date in YYYY-MM-DD form (the Monday of the week), e.g. '2026-12-07'",
+	'^\\d{4}-\\d{2}$': "a month in YYYY-MM form, e.g. '2026-11'",
+};
+
 const enumKey = (s: string): string => s.toLowerCase().replace(/[-_\s]/g, '');
 
 /** The unique string member equal to `value` up to case, '-', '_' and spaces; else `value`. */
-function looseEnum(value: string, members: readonly (string | number)[]): string {
+export function looseEnum(value: string, members: readonly (string | number)[]): string {
 	if (members.includes(value)) return value;
 	const k = enumKey(value);
 	const hits = members.filter((m): m is string => typeof m === 'string' && enumKey(m) === k);
@@ -84,6 +91,9 @@ function checkValue(name: string, v: unknown, p: SchemaProp): ValueResult {
 				return fail(`must be at most ${p.maxLength} characters.`);
 			}
 			if (p.enum) value = looseEnum(value, p.enum);
+			if (p.pattern && !new RegExp(p.pattern).test(value as string)) {
+				return fail(`must be ${PATTERN_HINT[p.pattern] ?? `in the form ${p.pattern}`}.`);
+			}
 			break;
 		}
 		case 'boolean': {

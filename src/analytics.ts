@@ -10,7 +10,9 @@
  *
  * Privacy: tool *arguments* and *response payloads* are never recorded.
  * Only the method label, tool name, outcome, latency, coarse error class,
- * the calling client name and version (from `initialize`), the User-Agent,
+ * the calling client name and version (from `initialize`; characters outside
+ * letters, digits and ._ /@()+- are dropped, and an email-shaped value is
+ * stored as '<email>'), the User-Agent (control characters and <> dropped),
  * and the resolved resource, prompt and completion-ref names are captured.
  *
  * Schema (WAE SQL exposes blobs/doubles 1-indexed):
@@ -20,12 +22,20 @@
  *                     'prompts/list' | 'resources/list' | '<parse_error>' |
  *                     HTTP refusals (2.15.1): '<http_403_origin>' (blob5 = the
  *                     Origin's class: known-host | localhost | extension | null |
- *                     invalid | other) | '<http_405>' | '<http_400_version>'
+ *                     invalid | other) | '<http_405>' |
+ *                     '<http_400_version>'
  *                     (blob6 = the rejected MCP-Protocol-Version if it is a
  *                     published revision, else newer-date | older-date |
- *                     other-date | empty | invalid). Any other method is
+ *                     other-date | empty | invalid) |
+ *                     HTTP refusals (2.16.0): '<http_413>' (body over 64 KiB) |
+ *                     '<batch>' (JSON-RPC array) | '<not_object>' (a JSON
+ *                     string, number, boolean or null). Any other method is
  *                     stored as '<other>' or 'notifications/<other>', never
- *                     the caller's text. Refusal points carry no user agent.
+ *                     the caller's text; an object refused as a bad envelope
+ *                     (jsonrpc missing or not "2.0", method missing, empty or
+ *                     non-string, or id null or not a string or number) is also
+ *                     '<other>' (outcome error, -32600).
+ *                     Refusal points carry no user agent.
  *   blob2  tool       tool name for tools/call, else '-'
  *   blob3  outcome    'ok' | 'error'
  *   blob4  err_class  '-' | 'parse' | 'method_not_found' | 'invalid_params' |
@@ -36,7 +46,7 @@
  *                     'rate_limited' before)
  *   blob5  client     MCP clientInfo.name from initialize, else '-'
  *   blob6  client_ver MCP clientInfo.version from initialize, else '-'
- *   blob7  user_agent truncated to 128 chars, else '-'
+ *   blob7  user_agent control characters and <> dropped, truncated to 128 chars, else '-'
  *   blob8  resource   resolved resource name (resources/read), else '-'
  *   blob9  prompt     resolved prompt name (prompts/get), else '-'
  *   blob10 completion completion ref `prompt:<name>#<arg>` (completion/complete), else '-'
@@ -95,6 +105,24 @@ function trunc(s: string | null | undefined, n: number): string {
 	return s.length > n ? s.slice(0, n) : s;
 }
 
+/**
+ * Client name/version come from the caller: keep letters, digits and a few
+ * separators, then clip. An email-shaped value is stored as '<email>'.
+ */
+function cleanClient(s: unknown, n: number): string {
+	if (typeof s !== 'string') return '-';
+	const kept = s.replace(/[^A-Za-z0-9._ /@()+-]/g, '');
+	// Only the first n characters are stored, so look for an email in a
+	// bounded prefix: the unanchored pattern backtracks quadratically, and a
+	// caller controls up to 64 KiB here.
+	return /[^\s@]+@[^\s@]+\.[^\s@]+/.test(kept.slice(0, 256)) ? '<email>' : trunc(kept, n);
+}
+
+/** The User-Agent loses control characters (C0, DEL, C1) and angle brackets, then is clipped. */
+function cleanUserAgent(s: string | null | undefined): string {
+	return trunc(s ? s.replace(/[\p{Cc}<>]/gu, '') : s, 128);
+}
+
 /** Map a JSON-RPC error code to a coarse, low-cardinality class. */
 function errClass(code: number | undefined): string {
 	switch (code) {
@@ -129,9 +157,9 @@ export function recordMcp(wae: WaeBinding | undefined, p: McpTelemetryPoint): vo
 				tool,
 				p.ok ? 'ok' : 'error',
 				p.errorClass ? trunc(p.errorClass, 32) : errClass(p.errorCode),
-				trunc(p.clientName, 64),
-				trunc(p.clientVersion, 32),
-				trunc(p.userAgent, 128),
+				cleanClient(p.clientName, 64),
+				cleanClient(p.clientVersion, 32),
+				cleanUserAgent(p.userAgent),
 				trunc(p.resource, 64),
 				trunc(p.prompt, 64),
 				trunc(p.completionRef, 96)

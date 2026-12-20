@@ -2,7 +2,7 @@
  * Regression: no tool input_schema may use a top-level anyOf/oneOf/allOf/not.
  * The Anthropic Messages API rejects that shape ("does not support oneOf,
  * allOf, or anyOf at the top level"), 400-ing the whole request and taking
- * down every client that sends the tool (it poisoned all jin cron sessions
+ * down every client that sends the tool (it broke every client session that sent it,
  * via find_cheapest). The "item_code OR category" constraint now lives in the
  * tool-call handler instead. Run: pnpm test
  */

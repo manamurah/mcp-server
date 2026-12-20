@@ -15,7 +15,7 @@
  *   - upstream failures mapped to isError tool results (see upstream.ts)
  *   - CORS for browser-based clients
  *
- * Data: data.gov.my PriceCatcher — ~3,800 premises × ~756 items,
+ * Data: data.gov.my PriceCatcher — a few thousand premises and several hundred items each week,
  * collected daily and published as weekly averages. 100% public
  * government data.
  */
@@ -53,6 +53,7 @@ interface JSONSchemaProp {
 	maximum?: number;
 	minLength?: number;
 	maxLength?: number;
+	pattern?: string;
 	items?: JSONSchemaProp;
 	minItems?: number;
 	maxItems?: number;
@@ -78,9 +79,17 @@ import { recordMcp, type CallMeta, type McpTelemetryPoint } from './analytics.js
 import { RESOURCES, listResources, readResource } from './resources.js';
 import { PROMPTS, listPrompts, getPrompt, resolveCompleter } from './prompts.js';
 import type { CompletionRef, CompletionContext } from './mcp-types.js';
-import { callUpstream, callerHash, ipBucket, toolError, type ToolResult } from './upstream.js';
-import { validateArgs } from './validate.js';
-import { CHAINS, CATEGORIES } from './generated/catalogue.js';
+import {
+	callUpstream,
+	callerHash,
+	ipBucket,
+	toolError,
+	readCapped,
+	MAX_REQUEST_BYTES,
+	type ToolResult,
+} from './upstream.js';
+import { validateArgs, looseEnum } from './validate.js';
+import { CHAINS, CATEGORIES, DISTRICTS } from './generated/catalogue.js';
 
 /**
  * How the manifests describe the tools/call limits. The rate-limit bindings
@@ -100,13 +109,15 @@ const RATE_LIMIT_TEXT =
 
 const SERVER_NAME = 'manamurah';                  // MCP serverInfo.name
 const SERVER_PACKAGE_NAME = 'manamurah-mcp-server'; // human-facing
-const SERVER_VERSION = '2.15.1';
+const SERVER_VERSION = '2.16.0';
 const PROTOCOL_VERSION = '2025-06-18';                         // server's preferred/latest
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2024-11-05'] as const;
 
 // Values accepted in the MCP-Protocol-Version HTTP header. 2025-03-26 is
 // what the spec says to assume when the header is absent, and its wire
-// behaviour is identical here. Anything else present → 400 (spec MUST).
+// behaviour is identical here except that batches are refused, so it is
+// accepted in the header but never negotiated or advertised. Anything else
+// present → 400 (spec MUST).
 const ACCEPTED_PROTOCOL_HEADERS: ReadonlySet<string> = new Set([
 	...SUPPORTED_PROTOCOL_VERSIONS,
 	'2025-03-26',
@@ -218,14 +229,14 @@ const UNIT_NOTE_ONE_ITEM =
 	"The response carries unit, the pack size the prices are for (e.g. '1kg', '500 g'), or null when the item record has none.";
 
 // FAMA-specific enums. The catalogue is independent of KPDN/PriceCatcher —
-// items are FAMA's own 1..46 ids and three price levels are tracked daily
-// and independently. See manamurah-data-2026 `manamurah_etl/fama/`.
+// items carry FAMA's own item ids and three price levels are tracked daily
+// and independently.
 const FAMA_LEVELS = ['RUNCIT', 'BORONG', 'LADANG'] as const;
 const FAMA_GRAINS_FULL = ['national', 'state', 'daerah'] as const;
 const FAMA_GRAINS_NO_DAERAH = ['national', 'state'] as const;
 
 // ---------------------------------------------------------------------
-// Tool catalogue — mirrors manamurah-mcp-2026's Pydantic models
+// Tool catalogue — mirrors the Python reference server's models
 // ---------------------------------------------------------------------
 
 type ToolDef = Omit<MCPTool, 'title' | 'annotations'>;
@@ -234,7 +245,7 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'search_items',
 		description:
-			'Search the Malaysian PriceCatcher item catalogue by name in any language (Malay/English/Chinese/Tamil). Use this FIRST when the user mentions a food item by name to resolve it to the item_code that every other tool requires. Returns up to 20 matches with translations. Do not use for prices — chain to find_cheapest or price_history next. Tip: the full active item list (code + Malay/English name + category) is also available as the `manamurah://catalogue/items` resource — read it once to skip repeated lookups.',
+			'Search the Malaysian PriceCatcher item catalogue by name in any language (Malay/English/Chinese/Tamil). Use this FIRST when the user mentions a food item by name to resolve it to the item_code the PriceCatcher tools take (FAMA tools use their own item_id). Returns up to 20 matches with translations. Do not use for prices — chain to find_cheapest or price_history next. The `manamurah://catalogue/items` resource lists items as of the catalogue build week; newer items appear only in search_items.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -294,12 +305,12 @@ const TOOL_DEFS: ToolDef[] = [
 				district: {
 					type: 'string',
 					maxLength: 64,
-					description: "Exact district name — e.g. 'Petaling', 'Klang', 'Kota Bharu'.",
+					description: "District name, e.g. 'Petaling', 'Klang', 'Kota Bharu'. Case and spacing are corrected for districts in the catalogue.",
 				},
 				chain: {
 					type: 'string',
 					maxLength: 64,
-					description: "Chain name — e.g. 'AEON', 'MYDIN', 'LOTUS'. Matched case-insensitively against the chain list.",
+					description: "Chain name — e.g. 'AEON', 'MYDIN', 'LOTUS'. Matched case-insensitively against the bundled chain list.",
 				},
 				chain_type: {
 					type: 'string',
@@ -312,7 +323,7 @@ const TOOL_DEFS: ToolDef[] = [
 			// Messages API rejects top-level anyOf/oneOf/allOf in a tool
 			// input_schema ("does not support oneOf, allOf, or anyOf at the top
 			// level"), which 400s the entire request and takes down any client
-			// that sends this tool (it poisoned every jin cron session). Keep
+			// that sends this tool (it broke every client session that sent it). Keep
 			// both fields optional in the schema; validate in code.
 			additionalProperties: false,
 		},
@@ -382,7 +393,7 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'compare_prices',
 		description:
-			"Compare one item's latest published weekly price across national / state / district / chain / urbanisation dimensions in a single call. Use for 'is this a good price' or 'how does X compare across states'. Resolve names to ids/slugs via the `manamurah://catalogue/items` and `manamurah://catalogue/states` resources. " +
+			"Compare one item's latest published weekly price across national / state / district / chain / urbanisation dimensions in a single call. Use for 'is this a good price' or 'how does X compare across states'. Resolve the item with search_items first. " +
 			UNIT_NOTE_ONE_ITEM,
 		inputSchema: {
 			type: 'object',
@@ -390,6 +401,7 @@ const TOOL_DEFS: ToolDef[] = [
 				item_code: { type: 'integer', minimum: 1 },
 				weekdate: {
 					type: 'string',
+					pattern: '^\\d{4}-\\d{2}-\\d{2}$',
 					description:
 						"Optional ISO-8601 week starting Monday, e.g. '2026-04-20'. Defaults to latest available.",
 				},
@@ -574,11 +586,13 @@ const TOOL_DEFS: ToolDef[] = [
 				},
 				weekdate: {
 					type: 'string',
+					pattern: '^\\d{4}-\\d{2}-\\d{2}$',
 					description:
 						"Weekly mode only. ISO Monday in YYYY-MM-DD form, e.g. '2026-04-20'. Defaults to latest available when omitted.",
 				},
 				month: {
 					type: 'string',
+					pattern: '^\\d{4}-\\d{2}$',
 					description:
 						"Monthly mode only. YYYY-MM, e.g. '2026-04'. Defaults to latest available when omitted.",
 				},
@@ -607,14 +621,14 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'fama_price_history',
 		description:
-			"Daily FAMA price time series for one item at a chosen price level (RUNCIT retail / BORONG wholesale / LADANG farm-gate) and geographic grain. FAMA is a separate catalogue from PriceCatcher — item_id here is FAMA's own 1..46 (not KPDN item_code). Common items: 13=AYAM PROSES STANDARD, 22=AYAM HIDUP, 46=TELUR AYAM, 31=TIMUN HIJAU, 10=KACANG PANJANG HIJAU, 44=BAYAM. Returns up to 90 days oldest-first; missing days (FAMA's publishing lag often hides the last 1–3 days) are listed in missing_dates rather than zero-filled. Graded items (46=TELUR AYAM, grades A/B/C) report one row per grade per day, and not every grade every day: each series point is the mean of the grades reported that day and names them in gred ('A/B/C', or 'B' alone), and series_by_grade holds one like-for-like series per grade. Use series_by_grade, not series, for a change over time; warnings names the days whose grade sample differed. Ungraded items carry gred 'F.A.Q' and series_by_grade null. Do not use for KPDN items (use price_history) or for value-chain spread (use fama_margin).",
+			"Daily FAMA price time series for one item at a chosen price level (RUNCIT retail / BORONG wholesale / LADANG farm-gate) and geographic grain. FAMA is a separate catalogue from PriceCatcher — item_id here is FAMA's own item id, a whole number of 1 or more (not KPDN item_code). Common items: 13=AYAM PROSES STANDARD, 22=AYAM HIDUP, 46=TELUR AYAM, 31=TIMUN HIJAU, 10=KACANG PANJANG HIJAU, 44=BAYAM. Returns up to 90 days oldest-first; recent days can be missing or only partly reported, and missing days are listed in missing_dates rather than zero-filled. Graded items (46=TELUR AYAM, grades A/B/C) report one row per grade per day, and not every grade every day: each series point is the mean of the grades reported that day and names them in gred ('A/B/C', or 'B' alone), and series_by_grade holds one like-for-like series per grade. Use series_by_grade, not series, for a change over time; warnings names the days whose grade sample differed. Ungraded items carry gred 'F.A.Q' and series_by_grade null. Do not use for KPDN items (use price_history) or for value-chain spread (use fama_margin).",
 		inputSchema: {
 			type: 'object',
 			properties: {
 				item_id: {
 					type: 'integer',
 					minimum: 1,
-					description: "FAMA item.id (1..46). Not the PriceCatcher item_code.",
+					description: "FAMA item.id, a whole number of 1 or more. Not the PriceCatcher item_code.",
 				},
 				level: {
 					type: 'string',
@@ -662,7 +676,7 @@ const TOOL_DEFS: ToolDef[] = [
 				item_id: {
 					type: 'integer',
 					minimum: 1,
-					description: "FAMA item.id (1..46). Items with all-three-level coverage include 22=AYAM HIDUP, 13=AYAM PROSES STANDARD, 46=TELUR AYAM, and the leafy vegetables.",
+					description: "FAMA item.id, a whole number of 1 or more. Items with all-three-level coverage include 22=AYAM HIDUP, 13=AYAM PROSES STANDARD, 46=TELUR AYAM, and the leafy vegetables.",
 				},
 				grain: {
 					type: 'string',
@@ -688,7 +702,7 @@ const TOOL_DEFS: ToolDef[] = [
 	{
 		name: 'fama_top_movers',
 		description:
-			"Daily-cadence movers per FAMA price level — daily counterpart to top_movers, separable by level so callers can ask 'what jumped at the farm-gate' (level='LADANG') distinctly from 'what jumped at retail' (level='RUNCIT'). The comparison is anchored on the latest available date in the index (often 2-4 days behind today due to FAMA's publishing lag), not on today; days_actual echoes the realised gap. Items lacking either anchor or comparison observation are excluded — no zero-fill. Graded items (eggs) are compared like for like: both prices are means of the grades reported on both dates, named in gred. At grain='national' each row carries states_current and states_comparison, the number of states FAMA published a price for on each date (0 when it publishes only the national figure for that item). FAMA's national figure averages whichever markets reported, so part of a move can be a change of sample rather than of price. Each national row's comparable is true when at least 5 states reported on both dates, the rule manamurah.com uses before it quotes a national move; false otherwise; null when the state counts are unknown. A warning line counts the returned rows that are not comparable. A row's page is https://manamurah.com/fama/<item_slug>-<item_id>. LADANG coverage is the patchiest — expect shorter lists at level='LADANG' even with min_pct lowered. grain='daerah' is unsupported (sparse coverage).",
+			"Daily-cadence movers per FAMA price level — daily counterpart to top_movers, separable by level so callers can ask 'what jumped at the farm-gate' (level='LADANG') distinctly from 'what jumped at retail' (level='RUNCIT'). The comparison is anchored on the latest available date in the index (which can be today, with only some states reported so far), not on today; days_actual echoes the realised gap. Items lacking either anchor or comparison observation are excluded — no zero-fill. Graded items (eggs) are compared like for like: both prices are means of the grades reported on both dates, named in gred. At grain='national' each row carries states_current and states_comparison, the number of states FAMA published a price for on each date (0 when it publishes only the national figure for that item). FAMA's national figure averages whichever markets reported, so part of a move can be a change of sample rather than of price. Each national row's comparable is true when at least 5 states reported on both dates, the rule manamurah.com uses before it quotes a national move; false otherwise; null when the state counts are unknown. At grain='national', quote only rows with comparable: true, and read a states_current well below states_comparison as a day still being reported; at grain='state' comparable is null and does not apply. A warning line counts the returned rows that are not comparable. A row's page is https://manamurah.com/fama/<item_slug>-<item_id>. LADANG coverage is the patchiest — expect shorter lists at level='LADANG' even with min_pct lowered. grain='daerah' is unsupported (sparse coverage).",
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -765,7 +779,7 @@ const READ_ONLY_ANNOTATIONS: ToolAnnotations = {
 const PRICECATCHER_NOTE =
 	' Malaysia only. Prices are in RM (Malaysian ringgit). PriceCatcher figures are weekly averages, published about one week after the week ends.';
 const FAMA_NOTE =
-	' Malaysia only. Prices are in RM (Malaysian ringgit). FAMA figures are daily and usually a few days behind today.';
+	' Malaysia only. Prices are in RM (Malaysian ringgit). FAMA figures are daily; the newest date can be today, with only some markets reported so far.';
 const CATALOGUE_NOTE = ' Malaysia only (KPDN PriceCatcher catalogue).';
 const NO_PRICE_TOOLS = new Set(['search_items', 'list_chains', 'nearby_premises']);
 
@@ -787,20 +801,23 @@ const TOOL_BY_NAME: Map<string, MCPTool> = new Map(TOOLS.map((t) => [t.name, t])
 // ---------------------------------------------------------------------
 // Chain / category canonicalisation. Upstream matches these exactly, so
 // "Lotus's" or "bahan laut" would silently return nothing. Compare on a
-// loose key (upper case, a trailing 'S and apostrophes and spaces removed)
+// loose key (upper case, a trailing 'S and apostrophes, hyphens and spaces removed)
 // and substitute only on a UNIQUE catalogue match; anything else passes
 // through unchanged, so a name missing from the bundled catalogue (built
 // 2026-05-23) is never refused.
 // ---------------------------------------------------------------------
 
 function nameKey(s: string): string {
-	return s.toUpperCase().trim().replace(/['’`]S\b/g, '').replace(/['’`\s]+/g, '');
+	return s.toUpperCase().trim().replace(/['’`]S\b/g, '').replace(/['’`\s-]+/g, '');
 }
 
-function nameIndex(names: readonly string[]): { exact: Set<string>; byKey: Map<string, Set<string>> } {
+function nameIndex(
+	names: readonly string[],
+	key: (s: string) => string = nameKey
+): { exact: Set<string>; byKey: Map<string, Set<string>> } {
 	const byKey = new Map<string, Set<string>>();
 	for (const n of names) {
-		const k = nameKey(n);
+		const k = key(n);
 		const set = byKey.get(k) ?? new Set<string>();
 		set.add(n);
 		byKey.set(k, set);
@@ -808,18 +825,52 @@ function nameIndex(names: readonly string[]): { exact: Set<string>; byKey: Map<s
 	return { exact: new Set(names), byKey };
 }
 
+/** District names ignore case, spaces and underscores. */
+const districtKey = (s: string): string => s.toUpperCase().replace(/[\s_]+/g, '');
+
 const CHAIN_NAMES = nameIndex(CHAINS.map((c) => c.chain));
 const CATEGORY_NAMES = nameIndex(CATEGORIES.map((c) => c.category));
+const DISTRICT_NAMES = nameIndex(DISTRICTS.map((d) => d.district), districtKey);
 
-function canonicalName(value: unknown, names: ReturnType<typeof nameIndex>): unknown {
+function canonicalName(
+	value: unknown,
+	names: ReturnType<typeof nameIndex>,
+	key: (s: string) => string = nameKey
+): unknown {
 	if (typeof value !== 'string' || names.exact.has(value)) return value;
-	const hits = names.byKey.get(nameKey(value));
+	const hits = names.byKey.get(key(value));
 	return hits && hits.size === 1 ? [...hits][0] : value;
+}
+
+/**
+ * The site refuses a non-national scope without scope_value, and a FAMA
+ * grain of 'state' or 'daerah' without its slugs. Returns the message for
+ * the first missing value, or null.
+ */
+function missingConditionalArg(args: Record<string, unknown>): string | null {
+	const blank = (v: unknown): boolean => v == null || v === '';
+	if (typeof args.scope === 'string' && args.scope !== 'national' && blank(args.scope_value)) {
+		return `scope_value required when scope='${args.scope}'.`;
+	}
+	if ((args.grain === 'state' || args.grain === 'daerah') && blank(args.state_slug)) {
+		return `state_slug required when grain='${args.grain}'.`;
+	}
+	if (args.grain === 'daerah' && blank(args.daerah_slug)) {
+		return "daerah_slug required when grain='daerah'.";
+	}
+	return null;
 }
 
 // ---------------------------------------------------------------------
 // MCP handlers
 // ---------------------------------------------------------------------
+
+const SERVER_INSTRUCTIONS =
+	'Malaysian grocery and household prices in RM, from KPDN PriceCatcher (weekly averages) and FAMA (daily). ' +
+	'Resolve an item name to its item_code with search_items before calling a PriceCatcher price tool; FAMA tools take their own item_id, not an item_code. ' +
+	'Chain and category names follow the catalogue resources and list_chains; known chain, category and district names match regardless of case. ' +
+	'Quote the weekdate or date each tool returns and, where a row carries premise_count, the number of premises behind the figure. ' +
+	'When find_cheapest returns widened: true, report its widen_note.';
 
 function handleInitialize(request: MCPRequest): MCPResponse {
 	const requested = (request.params as { protocolVersion?: unknown } | undefined)?.protocolVersion;
@@ -835,6 +886,7 @@ function handleInitialize(request: MCPRequest): MCPResponse {
 				completions: {},
 			},
 			serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
+			instructions: SERVER_INSTRUCTIONS,
 		},
 	};
 }
@@ -979,6 +1031,8 @@ interface ToolCallContext {
 	meta?: CallMeta;
 	upstreamKey?: string;
 	caller?: string;
+	/** Shared (per colo) tier: spent only by calls that passed validation. */
+	globalRl?: RateLimitBinding;
 }
 
 function toolResult(request: MCPRequest, result: ToolResult): MCPResponse {
@@ -1024,6 +1078,18 @@ async function handleToolCall(
 		args.scope_value = canonicalName(args.scope_value, CHAIN_NAMES);
 	}
 	if ('category' in args) args.category = canonicalName(args.category, CATEGORY_NAMES);
+	if ('district' in args) args.district = canonicalName(args.district, DISTRICT_NAMES, districtKey);
+	if (typeof args.scope_value === 'string') {
+		if (args.scope === 'district') {
+			args.scope_value = canonicalName(args.scope_value, DISTRICT_NAMES, districtKey);
+		} else if (args.scope === 'urbanisation') {
+			args.scope_value = looseEnum(args.scope_value, ['URBAN', 'SUBURBAN', 'RURAL']);
+		} else if (args.scope === 'region') {
+			args.scope_value = looseEnum(args.scope_value, ['semenanjung', 'borneo']);
+		} else if (args.scope === 'chain_group') {
+			args.scope_value = looseEnum(args.scope_value, ['supermarket', 'kedai-runcit', 'pasar']);
+		}
+	}
 
 	// find_cheapest anchors on EITHER item_code OR category. This used to be a
 	// top-level `anyOf` in the input_schema, but that shape 400s the Anthropic
@@ -1035,6 +1101,24 @@ async function handleToolCall(
 			toolError(
 				"find_cheapest requires either 'item_code' (a specific SKU from search_items) or 'category' (an item_category name like 'BERAS')."
 			)
+		);
+	}
+
+	// Values the site requires only for some scopes or grains. Refused here so
+	// an incomplete call spends no shared budget and never reaches upstream.
+	const missing = missingConditionalArg(args);
+	if (missing) {
+		if (meta) meta.toolError = 'invalid_args';
+		return toolResult(request, toolError(`Invalid arguments for ${tool.name}: ${missing}`));
+	}
+
+	// Shared tier last: a call that failed validation never reaches
+	// upstream, so it must not spend the budget real lookups share.
+	if (!(await underLimit(ctx.globalRl, 'global'))) {
+		if (meta) meta.toolError = 'rate_limited_global';
+		return toolResult(
+			request,
+			toolError(`Too many price lookups right now. Retry in about ${GLOBAL_RL_PERIOD_S} s.`)
 		);
 	}
 
@@ -1050,7 +1134,7 @@ async function handleToolCall(
 	return toolResult(request, {
 		// MCP content convention: text blocks for serialisation,
 		// with the raw payload also attached for structured clients.
-		content: [{ type: 'text', text: JSON.stringify(res.data, null, 2) }],
+		content: [{ type: 'text', text: JSON.stringify(res.data) }],
 		structuredContent: res.data,
 	});
 }
@@ -1252,10 +1336,9 @@ export default {
 					headers: CORS_HEADERS,
 				});
 			}
-			let body: MCPRequest;
-			try {
-				body = (await request.json()) as MCPRequest;
-			} catch (err) {
+			// A body that cannot be read (the stream failed) or parsed is a
+			// -32700 parse error; neither may reject the handler.
+			const parseError = (err: unknown): Response => {
 				recordMcp(env.WAE, {
 					method: '<parse_error>',
 					ok: false,
@@ -1274,6 +1357,58 @@ export default {
 						},
 					},
 					400
+				);
+			};
+			let body: MCPRequest;
+			let text: string | null;
+			try {
+				text = await readCapped(request, MAX_REQUEST_BYTES);
+			} catch (err) {
+				return parseError(err);
+			}
+			if (text === null) {
+				refused('<http_413>');
+				return rpcErrorResponse(413, -32600, 'Request too large');
+			}
+			try {
+				body = JSON.parse(text) as MCPRequest;
+			} catch (err) {
+				return parseError(err);
+			}
+			// Batches are not supported: refuse them out loud instead of the
+			// silent 202 a notification gets.
+			if (Array.isArray(body)) {
+				refused('<batch>');
+				return rpcErrorResponse(
+					400,
+					-32600,
+					'Batch requests are not supported; send one JSON-RPC message per POST.'
+				);
+			}
+			// A JSON value that is not an object (a string, a number, true, null)
+			// is not a JSON-RPC message: refuse it out loud too.
+			if (body === null || typeof body !== 'object') {
+				refused('<not_object>');
+				return rpcErrorResponse(400, -32600, 'Invalid Request: the body must be one JSON-RPC message object.');
+			}
+			// The whole message envelope, in one place. A POST body is accepted
+			// only if it is an object (checked above), "jsonrpc" is exactly the
+			// string "2.0", "method" is a non-empty string, and "id" is absent
+			// (a notification), a string or a number. Anything else is refused
+			// before the notification check could 202 it. Recorded as '<other>'
+			// (methodLabel of a non-method), with no user agent.
+			const rpcId = (body as { id?: unknown }).id;
+			if (
+				(body as { jsonrpc?: unknown }).jsonrpc !== '2.0' ||
+				typeof body.method !== 'string' ||
+				body.method === '' ||
+				(rpcId !== undefined && typeof rpcId !== 'string' && typeof rpcId !== 'number')
+			) {
+				refused('<other>');
+				return rpcErrorResponse(
+					400,
+					-32600,
+					'Invalid Request: jsonrpc must be "2.0", method a non-empty string, and id absent, a string or a number.'
 				);
 			}
 			// The header applies to requests AFTER initialize; on initialize the
@@ -1302,8 +1437,7 @@ export default {
 			// the error count.
 			const isNotification =
 				(typeof body?.method === 'string' && body.method.startsWith('notifications/')) ||
-				body?.id === undefined ||
-				body?.id === null;
+				body?.id === undefined;
 			if (isNotification) {
 				recordMcp(env.WAE, {
 					method: methodLabel(body?.method),
@@ -1314,12 +1448,17 @@ export default {
 				return new Response(null, { status: 202, headers: CORS_HEADERS });
 			}
 
-			// Opaque caller key: SHA-256 of the edge IP's bucket (IPv4 whole,
+			// Opaque caller key: HMAC-SHA-256 (key = MCP_UPSTREAM_KEY; plain SHA-256
+			// when unset) of the edge IP's bucket (IPv4 whole,
 			// IPv6 /64) + Mcp-Session-Id (first 16 hex). Keys the limiters below
 			// and is sent upstream as x-mcp-caller (contract in upstream.ts).
 			// The raw IP never leaves.
 			const ipPart = ipBucket(request.headers.get('cf-connecting-ip'));
-			const caller = await callerHash(ipPart, request.headers.get('mcp-session-id') ?? '');
+			const caller = await callerHash(
+				ipPart,
+				request.headers.get('mcp-session-id') ?? '',
+				env.MCP_UPSTREAM_KEY || undefined
+			);
 
 			// Rate-limit completion/complete (highest-volume, in-memory method —
 			// the upstream limit never sees it). Native CF binding, keyed on the
@@ -1353,7 +1492,8 @@ export default {
 			}
 
 			// Rate-limit tools/call (the only method that reaches manamurah.com):
-			// per caller first, then per IP, then one global key per colo. On trip, an
+			// per caller first, then per IP; the shared per-colo tier is spent in
+			// handleToolCall after validation. On trip, an
 			// isError tool result with a retry hint, so the model can tell the
 			// user instead of failing silently.
 			let response: MCPResponse;
@@ -1365,16 +1505,13 @@ export default {
 				// alone can be rotated. Keyed on a hash, never the raw IP; set
 				// well above one caller's share so a shared vendor egress IP
 				// (many connector users) is not throttled as one person.
-				const ipKey = `ip:${await callerHash(ipPart, '')}`;
+				const ipKey = `ip:${await callerHash(ipPart, '', env.MCP_UPSTREAM_KEY || undefined)}`;
 				if (!(await underLimit(env.TOOL_CALLER_RL, caller))) {
 					tripped = CALLER_RL_PERIOD_S;
 					trippedTier = 'caller';
 				} else if (!(await underLimit(env.TOOL_IP_RL, ipKey))) {
 					tripped = IP_RL_PERIOD_S;
 					trippedTier = 'ip';
-				} else if (!(await underLimit(env.TOOL_GLOBAL_RL, 'global'))) {
-					tripped = GLOBAL_RL_PERIOD_S;
-					trippedTier = 'global';
 				}
 			}
 			if (tripped) {
@@ -1393,6 +1530,7 @@ export default {
 					meta,
 					upstreamKey: env.MCP_UPSTREAM_KEY || undefined,
 					caller,
+					globalRl: env.TOOL_GLOBAL_RL,
 				});
 			}
 			// clientInfo is only present on the `initialize` request; for
