@@ -7,9 +7,10 @@ Cloudflare Workers. 15 strongly-typed tools for AI agents.
 **Live endpoint:** `https://mcp.manamurah.com/mcp` (POST, JSON-RPC 2.0)
 
 **Data source:** [data.gov.my](https://data.gov.my) PriceCatcher —
-~3,800 premises × ~756 items across all 16 Malaysian states/territories,
-collected daily and published as weekly averages. 100% public government
-data. No credentials needed anywhere in the stack.
+a few thousand premises and several hundred items each week across all 16
+Malaysian states/territories, collected daily and published as weekly
+averages. 100% public government data. MCP clients need no credentials; the
+Worker sends its own upstream key to the site.
 
 ---
 
@@ -130,8 +131,8 @@ keep LLM contexts compact. Every tool carries a detailed description
 
 ### KPDN PriceCatcher (weekly averages)
 
-Retail prices only. ~3,800 premises × ~756 items, collected daily and
-published as weekly averages from the
+Retail prices only. A few thousand premises and several hundred items each
+week, collected daily and published as weekly averages from the
 [data.gov.my PriceCatcher dataset](https://data.gov.my).
 
 | Tool                | Purpose                                                    |
@@ -154,8 +155,8 @@ published as weekly averages from the
 Three price levels — **RUNCIT** (retail), **BORONG** (wholesale),
 **LADANG** (farm-gate) — tracked daily and independently. ~46 items
 (fresh produce, eggs, poultry). FAMA's catalogue is independent of
-PriceCatcher: `item_id` here is FAMA's own 1..46, not the KPDN
-`item_code`.
+PriceCatcher: `item_id` here is FAMA's own item id (a whole number of 1
+or more), not the KPDN `item_code`.
 
 | Tool                | Purpose                                                    |
 | ------------------- | ---------------------------------------------------------- |
@@ -236,7 +237,8 @@ The structured response the LLM worked from:
 
 This Worker is a thin protocol shim — it speaks MCP JSON-RPC on one
 side and standard `fetch()` on the other. No business logic, no
-credentials, no database binding. Every tool call goes to exactly
+database binding; its one credential is the upstream key it sends to the
+site. Every tool call goes to exactly
 one upstream `/api/v2/mcp/<tool>` endpoint and passes the JSON
 response through.
 

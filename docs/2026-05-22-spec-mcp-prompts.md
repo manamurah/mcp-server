@@ -100,8 +100,8 @@ first to prove the discipline single-sourcing + fan-out bounding (Q5).
 > jin skill a documented downstream consumer that cites it; add a CI token-tripwire.** Pin ONE
 > canonical verdict set (below). Do this in the #3 PR, not a follow-up.
 
-The prompt templates encode the **data-analysis core only** — NOT the jin-specific publish
-pipeline (deception-screen logging, warroom cross-link, email, git, IndexNow, BM-humanizer skill
+The prompt templates encode the **data-analysis core only** — NOT the publish
+pipeline of the original analysis workflow (deception-screen logging, cross-linking, email, git, IndexNow, BM-humanizer skill
 calls are out of scope for a portable MCP prompt). What carries over (canonical, single-sourced):
 
 - **Verdict taxonomy:** `sahih` (affirms) / `tidak tepat` (rebuts) / `separa tepat` (partial) /
@@ -297,7 +297,7 @@ interface GetPromptParams { name: string; arguments?: Record<string, string> }
 
 ## 15. Out of scope / deferred
 
-- The jin publish pipeline (deception logging, warroom, email, git, IndexNow, BM-humanizer) —
+- The publish pipeline of the original analysis workflow (deception logging, cross-linking, email, git, IndexNow, BM-humanizer) —
   stays in the `manamurah-price-analysis` skill; the MCP prompt is the portable analysis core only.
 - `assistant`-role seed messages / multi-turn prompt scaffolds — v1 is single user-message templates.
 - Additional prompts (`cari-termurah`, `trend-tahunan`, FAMA-specific) — add once the 3 prove out.

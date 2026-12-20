@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import worker from '../src/index.ts';
 import { readResource, RESOURCES } from '../src/resources.ts';
 import { CHAINS, CATEGORIES } from '../src/generated/catalogue.ts';
-import { createHash } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 
 type Captured = { url: string; headers: Record<string, string>; redirect?: RequestRedirect };
@@ -321,7 +321,7 @@ test('CORS preflight allows MCP-Protocol-Version and exposes Mcp-Session-Id', as
 test('initialize issues an Mcp-Session-Id; other methods do not', async () => {
 	const init = await post('initialize', { protocolVersion: '2025-06-18' });
 	assert.match(init.resp.headers.get('mcp-session-id') ?? '', /^[0-9a-f-]{36}$/);
-	assert.equal(init.json.result.serverInfo.version, '2.15.1');
+	assert.equal(init.json.result.serverInfo.version, '2.16.0');
 	const ping = await post('ping');
 	assert.equal(ping.resp.headers.get('mcp-session-id'), null);
 });
@@ -384,7 +384,7 @@ test('MCP-Protocol-Version on initialize is not rejected (negotiated in the body
 test('x-mcp-caller matches the contract, recomputed independently (node:crypto)', async () => {
 	mockUpstream(() => okJson({ status: 'ok' }));
 	await call('search_items', { query: 'beras' }, { MCP_UPSTREAM_KEY: 'k' }, { 'mcp-session-id': 'sess-a' });
-	const want = createHash('sha256').update('192.0.2.10|sess-a', 'utf8').digest('hex').slice(0, 16);
+	const want = createHmac('sha256', 'k').update('192.0.2.10|sess-a', 'utf8').digest('hex').slice(0, 16);
 	assert.equal(calls[0].headers['x-mcp-caller'], want);
 });
 
@@ -624,9 +624,11 @@ test('README: tool counts and table match tools/list; no private links [US-7]', 
 	}
 	assert.ok(files.length > 10, `scanned ${files.length} files`);
 	for (const f of files) {
+		const body = readFileSync(new URL(f, root), 'utf8');
 		assert.doesNotMatch(
-			readFileSync(new URL(f, root), 'utf8'),
-			/gitlab\.com\/|\b(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}\b|\/Users\/|\/home\/[a-z]/,
+			body,
+			// The last alternative is a home path under a dot-folder; the README may name the editor config folder.
+			/gitlab\.com\/|\b(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}\b|\/Users\/|\/home\/[a-z]|~\/\.(?!cursor\/)[A-Za-z]/,
 			f
 		);
 	}

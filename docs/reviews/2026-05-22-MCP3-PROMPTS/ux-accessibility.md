@@ -2,7 +2,7 @@
 
 **Date:** 2026-05-22
 **Persona:** UX / Accessibility Reviewer. For an MCP server, "UX" = the experience of (a) the **human** invoking the prompt — typically as a slash command in Claude.ai / Claude Desktop / ChatGPT, including mobile — and (b) the **agent** that executes the returned instruction by chaining tools. Accessibility = whether the prompt is discoverable and usable across input languages (BM / English), across clients, and on small screens.
-**Scope:** `docs/2026-05-22-spec-mcp-prompts.md` (primary). Context: `docs/2026-05-22-spec-mcp-completions.md` (completion on prompt args — absorbed), `docs/2026-05-22-spec-mcp-resources.md`, `README.md`. Grounding (read-only): `src/index.ts` (tool tone), `README.md`, `~/.jinn/skills/manamurah-price-analysis/SKILL.md` (source discipline being distilled).
+**Scope:** `docs/2026-05-22-spec-mcp-prompts.md` (primary). Context: `docs/2026-05-22-spec-mcp-completions.md` (completion on prompt args — absorbed), `docs/2026-05-22-spec-mcp-resources.md`, `README.md`. Grounding (read-only): `src/index.ts` (tool tone), `README.md`, the price-analysis skill the prompts were distilled from (source discipline being distilled).
 **Constraint:** Review only — no code/spec edits except this file.
 
 ---

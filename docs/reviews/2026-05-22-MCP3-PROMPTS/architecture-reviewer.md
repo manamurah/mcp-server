@@ -6,7 +6,7 @@
 **Context:** `spec-mcp-resources.md` (#1), `mcp-enhancement-proposals.md`, prior consolidations
 `reviews/2026-05-22-MCP1-FEATURES/` and `reviews/2026-05-22-MCP2-COMPLETIONS/`
 **Grounding (read-only):** `src/index.ts`, `src/analytics.ts`, `wrangler.toml`, `package.json`,
-the jin skill `~/.jinn/skills/manamurah-price-analysis/SKILL.md`.
+the price-analysis skill that the prompts were distilled from.
 **Mode:** REVIEW ONLY — findings, no code changes.
 
 ---
